@@ -305,11 +305,17 @@ const THIS_MONTH = [
 ];
 
 /** Fill an empty database with a sample business, three earlier months and the current one. */
-export function loadSampleData(db, today) {
-  db.transaction(() => {
-    saveBusiness(db, BUSINESS);
-    const customers = CUSTOMERS.map((entry) => createCustomer(db, entry));
-    const items = ITEMS.map((entry) => createItem(db, entry));
+export async function loadSampleData(db, today) {
+  await db.transaction(async (tx) => {
+    await saveBusiness(tx, BUSINESS);
+    // One at a time, in this order: the ids and document numbers depend on it.
+    const inOrder = async (entries, work) => {
+      const results = [];
+      for (const [index, entry] of entries.entries()) results.push(await work(entry, index));
+      return results;
+    };
+    const customers = await inOrder(CUSTOMERS, (entry) => createCustomer(tx, entry));
+    const items = await inOrder(ITEMS, (entry) => createItem(tx, entry));
 
     const contents = (buyer, lines) => ({
       customerId: buyer.id,
@@ -322,31 +328,31 @@ export function loadSampleData(db, today) {
         return { itemId, description, hsnSac, unit, pricePaise, rateBp, qtyMilli: quantity * 1000, ...discount };
       }),
     });
-    const issue = (month, [day, customerIndex, lines]) => {
+    const issue = async (month, [day, customerIndex, lines]) => {
       const buyer = customers[customerIndex];
       const invoiceDate = `${month}-${String(day).padStart(2, '0')}`;
       const dueDate = buyer.gstin ? addDays(invoiceDate, 15) : invoiceDate;
-      return createInvoice(db, { ...contents(buyer, lines), invoiceDate, dueDate }, today);
+      return await createInvoice(tx, { ...contents(buyer, lines), invoiceDate, dueDate }, today);
     };
-    const pay = (invoice, amountPaise, daysLater, mode, reference = '') => {
+    const pay = async (invoice, amountPaise, daysLater, mode, reference = '') => {
       const paymentDate = [addDays(invoice.invoiceDate, daysLater), today].sort()[0];
-      recordPayment(db, { invoiceId: invoice.id, amountPaise, paymentDate, mode, reference }, today);
+      await recordPayment(tx, { invoiceId: invoice.id, amountPaise, paymentDate, mode, reference }, today);
     };
-    const settle = (invoice, index) => {
-      if (invoice.customerGstin) pay(invoice, invoice.balance, 12, 'bank', `NEFT${100200 + index}`);
-      else pay(invoice, invoice.balance, 0, index % 2 ? 'cash' : 'upi');
+    const settle = async (invoice, index) => {
+      if (invoice.customerGstin) await pay(invoice, invoice.balance, 12, 'bank', `NEFT${100200 + index}`);
+      else await pay(invoice, invoice.balance, 0, index % 2 ? 'cash' : 'upi');
     };
 
     const thisMonth = today.slice(0, 7);
-    EARLIER_MONTHS.slice(0, 3)
-      .map((entry) => issue(addMonths(thisMonth, -3), entry))
-      .forEach(settle);
-    EARLIER_MONTHS.map((entry) => issue(addMonths(thisMonth, -2), entry)).forEach(settle);
+    // All invoices of a month are issued before any of them is paid.
+    const issueAll = (month, entries) => inOrder(entries, (entry) => issue(month, entry));
+    await inOrder(await issueAll(addMonths(thisMonth, -3), EARLIER_MONTHS.slice(0, 3)), settle);
+    await inOrder(await issueAll(addMonths(thisMonth, -2), EARLIER_MONTHS), settle);
 
-    const invoices = LAST_MONTH.map((entry) => issue(addMonths(thisMonth, -1), entry));
-    const creditOne = (invoice, lineIndex, quantity, daysLater, reason) =>
-      createCreditNote(
-        db,
+    const invoices = await issueAll(addMonths(thisMonth, -1), LAST_MONTH);
+    const creditOne = async (invoice, lineIndex, quantity, daysLater, reason) =>
+      await createCreditNote(
+        tx,
         {
           invoiceId: invoice.id,
           noteDate: addDays(invoice.invoiceDate, daysLater),
@@ -355,43 +361,47 @@ export function loadSampleData(db, today) {
         },
         today,
       );
-    creditOne(invoices[2], 0, 2, 5, 'Two chairs arrived damaged');
-    creditOne(invoices[13], 0, 1, 6, 'One chair returned');
-    creditOne(invoices[15], 1, 1, 2, 'Calculator returned');
-    cancelInvoice(db, invoices[11].id, 'Wrong customer chosen', today);
+    await creditOne(invoices[2], 0, 2, 5, 'Two chairs arrived damaged');
+    await creditOne(invoices[13], 0, 1, 6, 'One chair returned');
+    await creditOne(invoices[15], 1, 1, 2, 'Calculator returned');
+    await cancelInvoice(tx, invoices[11].id, 'Wrong customer chosen', today);
 
     // Left as they are: one cancelled, one part paid, and a few still due.
     const cancelled = 11;
     const partPaid = 16;
     const unpaid = [14, 17, 19, 20];
-    invoices.forEach((invoice, index) => {
-      if (index === cancelled || unpaid.includes(index)) return;
-      if (index === partPaid) pay(invoice, 15_000_00, 8, 'cheque', 'Cheque 004512');
-      else settle(getInvoice(db, invoice.id, today), index);
-    });
+    for (const [index, invoice] of invoices.entries()) {
+      if (index === cancelled || unpaid.includes(index)) continue;
+      if (index === partPaid) await pay(invoice, 15_000_00, 8, 'cheque', 'Cheque 004512');
+      else await settle(await getInvoice(tx, invoice.id, today), index);
+    }
 
-    THIS_MONTH.filter(([day]) => day <= Number(today.slice(8)))
-      .map((entry) => issue(thisMonth, entry))
-      .filter((_, index) => index % 3 === 0)
-      .forEach(settle);
+    const due = THIS_MONTH.filter(([day]) => day <= Number(today.slice(8)));
+    const issued = await issueAll(thisMonth, due);
+    await inOrder(
+      issued.filter((_, index) => index % 3 === 0),
+      settle,
+    );
 
-    const quote = (daysAgo, validDays, customerIndex, lines) => {
+    const quote = async (daysAgo, validDays, customerIndex, lines) => {
       const quotationDate = addDays(today, -daysAgo);
-      return createQuotation(db, { ...contents(customers[customerIndex], lines), quotationDate, validUntil: addDays(quotationDate, validDays) }, today);
+      return await createQuotation(tx, { ...contents(customers[customerIndex], lines), quotationDate, validUntil: addDays(quotationDate, validDays) }, today);
     };
-    quote(24, 15, 4, [[4, 10, percent(5)]]);
-    setQuotationStatus(
-      db,
-      quote(9, 30, 3, [
-        [4, 20, percent(8)],
-        [7, 20],
-      ]).id,
+    await quote(24, 15, 4, [[4, 10, percent(5)]]);
+    await setQuotationStatus(
+      tx,
+      (
+        await quote(9, 30, 3, [
+          [4, 20, percent(8)],
+          [7, 20],
+        ])
+      ).id,
       'accepted',
       today,
     );
-    quote(2, 15, 5, [
+    await quote(2, 15, 5, [
       [3, 12, percent(6)],
       [8, 4],
     ]);
-  })();
+  });
 }

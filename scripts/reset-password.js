@@ -5,8 +5,8 @@ import { Accounts } from '../server/accounts.js';
 import { loadConfig } from '../server/config.js';
 
 const login = process.argv[2];
-const accounts = new Accounts(loadConfig().dataDir);
-const user = login && accounts.find(login);
+const accounts = await Accounts.open(loadConfig().dataDir);
+const user = login && (await accounts.find(login));
 
 if (user) {
   const password = randomBytes(9).toString('base64url');
@@ -14,12 +14,9 @@ if (user) {
   console.log(`Temporary password for ${user.username}: ${password}`);
   console.log('Sign in with it, then choose your own password in Settings.');
 } else {
-  const names = accounts.db
-    .prepare('SELECT username FROM users ORDER BY username')
-    .all()
-    .map((row) => row.username);
+  const names = (await accounts.db.all('SELECT username FROM users ORDER BY username')).map((row) => row.username);
   console.error('Usage: npm run reset-password -- USERNAME');
   console.error(names.length ? `Accounts: ${names.join(', ')}` : 'There are no accounts yet.');
   process.exitCode = 1;
 }
-accounts.close();
+await accounts.close();

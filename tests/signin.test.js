@@ -88,7 +88,7 @@ describe('Sign in with an emailed code', () => {
   });
 
   it('asks an unconfirmed account for an address and signs in only after its code', async () => {
-    app.accounts.db.prepare('UPDATE users SET email = NULL, email_verified_at = NULL').run();
+    await app.accounts.db.run('UPDATE users SET email = NULL, email_verified_at = NULL');
     const first = await app.send('POST', '/api/login', LOGIN);
     assert.equal(first.body.step, 'email');
     assert.equal(first.headers.get('set-cookie'), null);
@@ -184,7 +184,7 @@ describe('Password reset link', () => {
 
   it('keeps only a hash of the token', async () => {
     await ask();
-    const row = app.accounts.db.prepare('SELECT token_hash FROM password_resets').get();
+    const row = await app.accounts.db.get('SELECT token_hash FROM password_resets');
     assert.notEqual(row.token_hash, app.lastResetToken());
     assert.match(row.token_hash, /^[0-9a-f]{64}$/);
   });

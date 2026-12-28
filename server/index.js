@@ -10,10 +10,10 @@ import { todayInIndia } from '../shared/dates.js';
 
 /** For a hosted copy: the owner's account is ready before anyone opens the site. */
 async function createAccountFromEnvironment(accounts, config) {
-  if (!config.admin || accounts.any()) return;
+  if (!config.admin || (await accounts.any())) return;
   const input = parse(signUpSchema, { ...config.admin, loadSample: config.loadSampleData });
-  const { userId } = accounts.create({ ...input, passwordHash: await hashPassword(input.password) });
-  if (input.loadSample) loadSampleData(accounts.book(userId).db, todayInIndia());
+  const { userId } = await accounts.create({ ...input, passwordHash: await hashPassword(input.password) });
+  if (input.loadSample) await loadSampleData((await accounts.book(userId)).db, todayInIndia());
   logger.info('Account created from ADMIN_USERNAME', { sampleData: input.loadSample });
 }
 
@@ -21,7 +21,7 @@ async function main() {
   const config = loadConfig();
   // New files can be read only by the user who runs the app.
   process.umask(0o077);
-  const accounts = new Accounts(config.dataDir);
+  const accounts = await Accounts.open(config.dataDir);
   const mailer = new Mailer(config.mail, { logger });
   await createAccountFromEnvironment(accounts, config);
 
@@ -41,9 +41,14 @@ async function main() {
 
   const stop = (signal) => {
     logger.info('Stopping', { signal });
-    server.close(() => {
-      accounts.close();
-      process.exit(0);
+    server.close(async () => {
+      try {
+        await accounts.close();
+        process.exit(0);
+      } catch (error) {
+        logger.error('The database did not close cleanly', { error: error.message });
+        process.exit(1);
+      }
     });
     server.closeIdleConnections();
   };

@@ -38,7 +38,7 @@ const toSummary = (row) => ({
   state: row.state,
 });
 
-export function listInvoices(db, filters, today) {
+export async function listInvoices(db, filters, today) {
   const filter = new Filter();
   if (filters.q) {
     filter.add("(i.number LIKE @q ESCAPE '\\' OR i.customer_name LIKE @q ESCAPE '\\' OR i.customer_gstin LIKE @q ESCAPE '\\')", {
@@ -51,36 +51,34 @@ export function listInvoices(db, filters, today) {
   if (filters.customerId) filter.add('i.customer_id = @customerId', { customerId: filters.customerId });
 
   const params = { ...filter.params, today };
-  const totals = db
-    .prepare(
-      `SELECT COUNT(*) AS count,
+  const totals = await db.get(
+    `SELECT COUNT(*) AS count,
          COALESCE(SUM(CASE WHEN i.status = 'issued' THEN i.total END), 0) AS total,
          COALESCE(SUM(b.balance), 0) AS balance
        ${FROM_INVOICES} ${filter.where}`,
-    )
-    .get(params);
-  const rows = db
-    .prepare(
-      `SELECT i.*, b.balance, ${PAYMENT_STATE} AS state ${FROM_INVOICES} ${filter.where}
+    params,
+  );
+  const rows = await db.all(
+    `SELECT i.*, b.balance, ${PAYMENT_STATE} AS state ${FROM_INVOICES} ${filter.where}
        ORDER BY i.invoice_date DESC, i.id DESC LIMIT @limit OFFSET @offset`,
-    )
-    .all({ ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE });
+    { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
+  );
   return { rows: rows.map(toSummary), ...totals, page: filters.page, pages: Math.max(1, Math.ceil(totals.count / PAGE_SIZE)) };
 }
 
-export function getInvoice(db, id, today) {
-  const row = db.prepare(`SELECT i.*, b.paid, b.credited, b.balance, ${PAYMENT_STATE} AS state ${FROM_INVOICES} WHERE i.id = @id`).get({ id, today });
+export async function getInvoice(db, id, today) {
+  const row = await db.get(`SELECT i.*, b.paid, b.credited, b.balance, ${PAYMENT_STATE} AS state ${FROM_INVOICES} WHERE i.id = @id`, { id, today });
   if (!row) throw notFound('This invoice');
 
-  const lines = db
-    .prepare(
+  const lines = (
+    await db.all(
       `SELECT l.*, COALESCE((
          SELECT SUM(cl.qty_milli) FROM credit_note_lines cl JOIN credit_notes c ON c.id = cl.credit_note_id
          WHERE cl.invoice_line_id = l.id AND c.status = 'issued'), 0) AS credited_milli
        FROM invoice_lines l WHERE l.invoice_id = ? ORDER BY l.position`,
+      [id],
     )
-    .all(id)
-    .map((line) => ({ ...toLine(line), creditedMilli: line.credited_milli }));
+  ).map((line) => ({ ...toLine(line), creditedMilli: line.credited_milli }));
 
   return {
     ...toSummary(row),
@@ -101,28 +99,26 @@ export function getInvoice(db, id, today) {
     credited: row.credited,
     cancelReason: row.cancel_reason,
     lines,
-    payments: db
-      .prepare(
-        `SELECT id, payment_date AS paymentDate, amount, mode, reference
+    payments: await db.all(
+      `SELECT id, payment_date AS paymentDate, amount, mode, reference
          FROM payments WHERE invoice_id = ? ORDER BY payment_date, id`,
-      )
-      .all(id),
-    creditNotes: db
-      .prepare(
-        `SELECT id, number, note_date AS noteDate, total, reason, status
+      [id],
+    ),
+    creditNotes: await db.all(
+      `SELECT id, number, note_date AS noteDate, total, reason, status
          FROM credit_notes WHERE invoice_id = ? ORDER BY id`,
-      )
-      .all(id),
+      [id],
+    ),
   };
 }
 
 /** Save an invoice. The server works out every amount itself and ignores totals sent by the browser. */
-export function createInvoice(db, input, today) {
-  const business = requireBusiness(db);
-  const customer = getCustomer(db, input.customerId);
+export async function createInvoice(db, input, today) {
+  const business = await requireBusiness(db);
+  const customer = await getCustomer(db, input.customerId);
   if (customer.archived) throw invalidField('customerId', 'This customer is archived. Restore it or choose another.');
   if (input.invoiceDate > today) throw invalidField('invoiceDate', 'The invoice date cannot be in the future.');
-  checkMonthIsOpen(db, input.invoiceDate, 'invoiceDate');
+  await checkMonthIsOpen(db, input.invoiceDate, 'invoiceDate');
   if (input.dueDate < input.invoiceDate) throw invalidField('dueDate', 'The due date cannot be before the invoice date.');
 
   const isInterState = business.stateCode !== input.placeOfSupply;
@@ -136,11 +132,10 @@ export function createInvoice(db, input, today) {
     );
   }
 
-  return db.transaction(() => {
-    const { fy, seq, number } = takeNextNumber(db, 'invoice', business.invoicePrefix, input.invoiceDate);
-    const { lastInsertRowid: invoiceId } = db
-      .prepare(
-        `INSERT INTO invoices (
+  return await db.transaction(async (tx) => {
+    const { fy, seq, number } = await takeNextNumber(tx, 'invoice', business.invoicePrefix, input.invoiceDate);
+    const { lastInsertRowid: invoiceId } = await tx.run(
+      `INSERT INTO invoices (
            number, fy, seq, invoice_date, due_date, customer_id, supplier_json, customer_json, customer_name,
            customer_gstin, place_of_supply, is_inter_state, ship_to, notes, terms,
            gross, discount, taxable, cgst, sgst, igst, round_off, total
@@ -149,8 +144,7 @@ export function createInvoice(db, input, today) {
            @customerGstin, @placeOfSupply, @isInterState, @shipTo, @notes, @terms,
            @gross, @discount, @taxable, @cgst, @sgst, @igst, @roundOff, @total
          )`,
-      )
-      .run({
+      {
         number,
         fy,
         seq,
@@ -174,36 +168,35 @@ export function createInvoice(db, input, today) {
         igst: invoice.igst,
         roundOff: invoice.roundOff,
         total: invoice.total,
-      });
+      },
+    );
 
-    const insertLine = db.prepare(
-      `INSERT INTO invoice_lines (
+    const insertLineSql = `INSERT INTO invoice_lines (
          invoice_id, position, item_id, description, hsn_sac, unit, qty_milli, price_paise, discount_type,
          discount_value, rate_bp, gross, discount, taxable, cgst, sgst, igst, total
        ) VALUES (
          @invoiceId, @position, @itemId, @description, @hsnSac, @unit, @qtyMilli, @pricePaise, @discountType,
          @discountValue, @rateBp, @gross, @discount, @taxable, @cgst, @sgst, @igst, @total
-       )`,
-    );
-    invoice.lines.forEach((line, index) => insertLine.run({ ...line, invoiceId, position: index + 1 }));
-    if (input.quotationId) markInvoiced(db, input.quotationId, invoiceId);
-    record(db, 'Invoice created', number, `${customer.name}, ${formatRupees(invoice.total)}`);
-    return getInvoice(db, invoiceId, today);
-  })();
+       )`;
+    for (const [index, line] of invoice.lines.entries()) await tx.run(insertLineSql, { ...line, invoiceId, position: index + 1 });
+    if (input.quotationId) await markInvoiced(tx, input.quotationId, invoiceId);
+    await record(tx, 'Invoice created', number, `${customer.name}, ${formatRupees(invoice.total)}`);
+    return await getInvoice(tx, invoiceId, today);
+  });
 }
 
 /** A cancelled invoice keeps its number, so the series has no gap, but counts for nothing. */
-export function cancelInvoice(db, id, reason, today) {
-  const invoice = getInvoice(db, id, today);
+export async function cancelInvoice(db, id, reason, today) {
+  const invoice = await getInvoice(db, id, today);
   if (invoice.state === 'cancelled') throw conflict('This invoice is already cancelled.');
   if (invoice.payments.length) throw conflict('Remove the payments on this invoice before you cancel it.');
   if (invoice.creditNotes.some((note) => note.status === 'issued')) {
     throw conflict('This invoice has a credit note, so it cannot be cancelled.');
   }
-  checkMonthIsOpen(db, invoice.invoiceDate);
-  db.transaction(() => {
-    db.prepare("UPDATE invoices SET status = 'cancelled', cancel_reason = ? WHERE id = ?").run(reason, id);
-    record(db, 'Invoice cancelled', invoice.number, reason);
-  })();
-  return getInvoice(db, id, today);
+  await checkMonthIsOpen(db, invoice.invoiceDate);
+  await db.transaction(async (tx) => {
+    await tx.run("UPDATE invoices SET status = 'cancelled', cancel_reason = ? WHERE id = ?", [reason, id]);
+    await record(tx, 'Invoice cancelled', invoice.number, reason);
+  });
+  return await getInvoice(db, id, today);
 }

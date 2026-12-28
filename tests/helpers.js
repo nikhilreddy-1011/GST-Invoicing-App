@@ -46,13 +46,13 @@ export const line = (values = {}) => ({
   ...values,
 });
 
-export function temporaryStore() {
+export async function temporaryStore() {
   const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
-  const store = new Store(dir);
+  const store = await Store.open(dir);
   return {
     store,
-    cleanUp() {
-      store.close();
+    async cleanUp() {
+      await store.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };
@@ -62,7 +62,7 @@ export function temporaryStore() {
 export async function startApp({ today = TODAY, ...options } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
   const clock = { today, now: () => Date.now() };
-  const accounts = new Accounts(dir, { now: () => clock.now() });
+  const accounts = await Accounts.open(dir, { now: () => clock.now() });
   const mails = [];
   const transport = { sendMail: async (message) => mails.push(message) };
   const mailer = new Mailer({ from: 'app@example.com', hosted: false }, { logger: silentLogger, transport });
@@ -118,7 +118,7 @@ export async function startApp({ today = TODAY, ...options } = {}) {
     async stop() {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
-      accounts.close();
+      await accounts.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };

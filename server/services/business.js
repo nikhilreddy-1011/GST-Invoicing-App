@@ -52,21 +52,21 @@ function toBusiness(row) {
   };
 }
 
-export function getBusiness(db) {
-  const row = db.prepare('SELECT * FROM business WHERE id = 1').get();
+export async function getBusiness(db) {
+  const row = await db.get('SELECT * FROM business WHERE id = 1');
   return row ? toBusiness(row) : null;
 }
 
-export function requireBusiness(db) {
-  const business = getBusiness(db);
+export async function requireBusiness(db) {
+  const business = await getBusiness(db);
   if (!business) throw conflict('Add your business details in Settings before you create an invoice.');
   return business;
 }
 
-export function saveBusiness(db, input) {
-  const before = getBusiness(db);
-  db.transaction(() => {
-    db.prepare(
+export async function saveBusiness(db, input) {
+  const before = await getBusiness(db);
+  await db.transaction(async (tx) => {
+    await tx.run(
       `INSERT INTO business (
        id, name, gstin, state_code, address, city, pincode, phone, email, bank_name, bank_account_name,
        bank_account, bank_ifsc, upi_id, invoice_prefix, credit_note_prefix, quotation_prefix, hsn_digits, round_to_rupee, payment_days, terms
@@ -82,34 +82,35 @@ export function saveBusiness(db, input) {
        invoice_prefix = excluded.invoice_prefix, credit_note_prefix = excluded.credit_note_prefix, quotation_prefix = excluded.quotation_prefix,
        hsn_digits = excluded.hsn_digits, round_to_rupee = excluded.round_to_rupee,
        payment_days = excluded.payment_days, terms = excluded.terms`,
-    ).run({ ...input, stateCode: input.gstin.slice(0, 2), roundToRupee: input.roundToRupee ? 1 : 0 });
-    if (!before) record(db, 'Business details added', input.name);
+      { ...input, stateCode: input.gstin.slice(0, 2), roundToRupee: input.roundToRupee ? 1 : 0 },
+    );
+    if (!before) await record(tx, 'Business details added', input.name);
     else {
       const changes = describeChanges(before, input, LOGGED_FIELDS);
-      if (changes) record(db, 'Business details changed', input.name, changes);
+      if (changes) await record(tx, 'Business details changed', input.name, changes);
     }
-  })();
-  return getBusiness(db);
+  });
+  return await getBusiness(db);
 }
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff]);
 
 /** The type comes from the file's own first bytes, not from its name. */
-export function saveLogo(db, bytes) {
+export async function saveLogo(db, bytes) {
   let type = null;
   if (bytes.subarray(0, 4).equals(PNG)) type = 'image/png';
   else if (bytes.subarray(0, 3).equals(JPEG)) type = 'image/jpeg';
   if (!type) throw invalidField('logo', 'Choose a PNG or JPEG image.');
-  const saved = db.prepare('UPDATE business SET logo = ?, logo_type = ? WHERE id = 1').run(bytes, type);
+  const saved = await db.run('UPDATE business SET logo = ?, logo_type = ? WHERE id = 1', [bytes, type]);
   if (saved.changes === 0) throw conflict('Save your business details before you add a logo.');
 }
 
-export function removeLogo(db) {
-  db.prepare('UPDATE business SET logo = NULL, logo_type = NULL WHERE id = 1').run();
+export async function removeLogo(db) {
+  await db.run('UPDATE business SET logo = NULL, logo_type = NULL WHERE id = 1');
 }
 
-export function getLogo(db) {
-  const row = db.prepare('SELECT logo, logo_type FROM business WHERE id = 1').get();
+export async function getLogo(db) {
+  const row = await db.get('SELECT logo, logo_type FROM business WHERE id = 1');
   return row?.logo ? { bytes: row.logo, type: row.logo_type } : null;
 }

@@ -153,18 +153,18 @@ describe('Activity log', () => {
     const [latest] = (await app.send('GET', '/api/activity')).body.rows;
     assert.equal(latest.action, 'Business details changed');
     assert.match(latest.detail, /Account number: empty → ends in 9012\nRound to rupee: yes → no/);
-    const { db } = app.accounts.book(1);
-    assert.throws(() => db.prepare('DELETE FROM activity').run(), /cannot be changed/);
-    assert.throws(() => db.prepare("UPDATE activity SET detail = ''").run(), /cannot be changed/);
+    const { db } = await app.accounts.book(1);
+    await assert.rejects(db.run('DELETE FROM activity'), /cannot be changed/);
+    await assert.rejects(db.run("UPDATE activity SET detail = ''"), /cannot be changed/);
     await app.stop();
   });
 
   it('leaves no trace of an invoice that was refused', async () => {
     const app = await startReadyApp();
-    const count = () => app.accounts.book(1).db.prepare('SELECT COUNT(*) AS n FROM activity').get().n;
-    const before = count();
+    const count = async () => (await (await app.accounts.book(1)).db.get('SELECT COUNT(*) AS n FROM activity')).n;
+    const before = await count();
     await app.invoice(app.local, [line({ discountValue: 20000 })]);
-    assert.equal(count(), before);
+    assert.equal(await count(), before);
     await app.stop();
   });
 });

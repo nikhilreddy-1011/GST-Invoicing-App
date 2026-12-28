@@ -217,7 +217,7 @@ describe('An account from before emails were needed', () => {
   before(async () => {
     app = await startApp();
     await app.signUp(OWNER);
-    app.accounts.db.prepare('UPDATE users SET email = NULL, email_verified_at = NULL').run();
+    await app.accounts.db.run('UPDATE users SET email = NULL, email_verified_at = NULL');
   });
   after(() => app.stop());
 
@@ -250,7 +250,7 @@ describe('Devices and account', () => {
 
   it('deletes the account and its files only with the password', async () => {
     const app = await startReadyApp();
-    const { dataDir } = app.accounts.book(1);
+    const { dataDir } = await app.accounts.book(1);
     assert.ok((await app.send('DELETE', '/api/account', { currentPassword: 'x' })).body.fields.currentPassword);
     assert.equal((await app.send('DELETE', '/api/account', { currentPassword: OWNER.password })).status, 204);
     assert.equal(existsSync(dataDir), false);
@@ -263,9 +263,9 @@ describe('Devices and account', () => {
     await app.signUp(OWNER);
     const salt = randomBytes(16);
     const old = `${salt.toString('hex')}:${scryptSync(OWNER.password, salt, 64).toString('hex')}`;
-    app.accounts.db.prepare('UPDATE users SET password_hash = ?').run(old);
+    await app.accounts.db.run('UPDATE users SET password_hash = ?', [old]);
     for (let i = 0; i < 2; i += 1) assert.equal((await app.login(LOGIN)).status, 200);
-    assert.match(app.accounts.db.prepare('SELECT password_hash FROM users').get().password_hash, /^scrypt:32768:8:3:/);
+    assert.match((await app.accounts.db.get('SELECT password_hash FROM users')).password_hash, /^scrypt:32768:8:3:/);
     await app.stop();
   });
 });
@@ -305,22 +305,23 @@ it('moves the login and invoices of version 1.0 to an account, once', async () =
   const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
   const password = 'a password from before';
   const salt = randomBytes(16);
-  const old = new Store(dir);
-  loadSampleData(old.db, '2026-12-25');
-  old.db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT); CREATE TABLE sessions (id INTEGER)');
-  old.db.prepare('INSERT INTO users VALUES (1, ?, ?)').run('Nikhil', `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`);
+  const old = await Store.open(dir);
+  await loadSampleData(old.db, '2026-12-25');
+  await old.db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT); CREATE TABLE sessions (id INTEGER)');
+  await old.db.run('INSERT INTO users VALUES (1, ?, ?)', ['Nikhil', `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`]);
   // Undo what later versions added.
-  old.db.exec('DROP TABLE quotation_lines; DROP TABLE quotations; DROP TABLE activity');
-  old.db.exec('ALTER TABLE business DROP COLUMN quotation_prefix; ALTER TABLE business DROP COLUMN locked_until');
-  old.db.pragma('user_version = 1');
-  const count = old.db.prepare('SELECT COUNT(*) AS n FROM invoices').get().n;
-  old.close();
+  await old.db.exec('DROP TABLE quotation_lines; DROP TABLE quotations; DROP TABLE activity');
+  await old.db.exec('ALTER TABLE business DROP COLUMN quotation_prefix; ALTER TABLE business DROP COLUMN locked_until');
+  // Files of version 1.0 had no version table.
+  await old.db.exec('DROP TABLE _schema_version; PRAGMA user_version = 1');
+  const count = (await old.db.get('SELECT COUNT(*) AS n FROM invoices')).n;
+  await old.close();
 
   for (let start = 0; start < 2; start += 1) {
-    const accounts = new Accounts(dir);
+    const accounts = await Accounts.open(dir);
     const userId = await accounts.checkLogin({ login: 'nikhil', password });
-    assert.equal(accounts.book(userId).db.prepare('SELECT COUNT(*) AS n FROM invoices').get().n, count);
-    accounts.close();
+    assert.equal((await (await accounts.book(userId)).db.get('SELECT COUNT(*) AS n FROM invoices')).n, count);
+    await accounts.close();
   }
   rmSync(dir, { recursive: true, force: true });
 });

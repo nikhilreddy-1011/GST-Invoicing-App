@@ -1,8 +1,8 @@
 import { PAGE_SIZE } from './search.js';
 
 /** Add a line to the activity log. Call it in the same transaction as the change itself. */
-export function record(db, action, subject, detail = '') {
-  db.prepare('INSERT INTO activity (action, subject, detail) VALUES (?, ?, ?)').run(action, subject, detail);
+export async function record(db, action, subject, detail = '') {
+  await db.run('INSERT INTO activity (action, subject, detail) VALUES (?, ?, ?)', [action, subject, detail]);
 }
 
 /** One line for each changed field. fields: { key: [label, format] }. */
@@ -13,10 +13,10 @@ export function describeChanges(before, after, fields) {
     .join('\n');
 }
 
-export function listActivity(db, page) {
-  const { count } = db.prepare('SELECT COUNT(*) AS count FROM activity').get();
+export async function listActivity(db, page) {
+  const { count } = await db.get('SELECT COUNT(*) AS count FROM activity');
   return {
-    rows: db.prepare('SELECT id, at, action, subject, detail FROM activity ORDER BY id DESC LIMIT ? OFFSET ?').all(PAGE_SIZE, (page - 1) * PAGE_SIZE),
+    rows: await db.all('SELECT id, at, action, subject, detail FROM activity ORDER BY id DESC LIMIT ? OFFSET ?', [PAGE_SIZE, (page - 1) * PAGE_SIZE]),
     page,
     pages: Math.max(1, Math.ceil(count / PAGE_SIZE)),
   };

@@ -77,24 +77,24 @@ export function createApp({
   app.use('/api', express.json({ limit: '1mb' }));
 
   // Routes that work without signing in.
-  app.get('/api/health', (req, res) => {
-    accounts.db.prepare('SELECT 1').get();
+  app.get('/api/health', async (req, res) => {
+    await accounts.db.get('SELECT 1');
     res.json({ status: 'ok', version: VERSION });
   });
   const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode };
   const access = addPublicRoutes(app, context);
 
   // Everything below needs a signed-in user.
-  app.use('/api', (req, res, next) => {
-    req.user = accounts.user(sessionUserId(accounts.db, req));
+  app.use('/api', async (req, res, next) => {
+    req.user = await accounts.user(await sessionUserId(accounts.db, req));
     next(req.user ? undefined : new AppError(401, 'Sign in to continue.'));
   });
   addAccountRoutes(app, context, access);
 
   // And everything below here needs a confirmed email, and works only on that user's own book.
-  app.use('/api', (req, res, next) => {
+  app.use('/api', async (req, res, next) => {
     if (!req.user.emailVerified) return next(new AppError(403, 'Confirm your email address first.'));
-    req.book = accounts.book(req.user.id);
+    req.book = await accounts.book(req.user.id);
     return next();
   });
   app.param('id', (req, res, next, value) => {
@@ -104,81 +104,81 @@ export function createApp({
     return next();
   });
 
-  app.get('/api/dashboard', (req, res) => res.json(getDashboard(req.book.db, clock())));
+  app.get('/api/dashboard', async (req, res) => res.json(await getDashboard(req.book.db, clock())));
 
-  app.get('/api/business', (req, res) => {
-    const business = businessService.getBusiness(req.book.db);
-    res.json({ business, today: clock(), nextInvoice: nextInvoiceNumber(req.book.db, business?.invoicePrefix ?? 'INV', clock()) });
+  app.get('/api/business', async (req, res) => {
+    const business = await businessService.getBusiness(req.book.db);
+    res.json({ business, today: clock(), nextInvoice: await nextInvoiceNumber(req.book.db, business?.invoicePrefix ?? 'INV', clock()) });
   });
-  app.put('/api/business', (req, res) => {
-    res.json(businessService.saveBusiness(req.book.db, v.parse(v.businessSchema, req.body)));
+  app.put('/api/business', async (req, res) => {
+    res.json(await businessService.saveBusiness(req.book.db, v.parse(v.businessSchema, req.body)));
   });
-  app.put('/api/business/first-number', (req, res) => {
-    setFirstInvoiceNumber(req.book.db, clock(), v.parse(v.nextNumberSchema, req.body).nextNumber);
+  app.put('/api/business/first-number', async (req, res) => {
+    await setFirstInvoiceNumber(req.book.db, clock(), v.parse(v.nextNumberSchema, req.body).nextNumber);
     res.status(204).end();
   });
-  app.get('/api/business/logo', (req, res) => {
-    const logo = businessService.getLogo(req.book.db);
+  app.get('/api/business/logo', async (req, res) => {
+    const logo = await businessService.getLogo(req.book.db);
     if (!logo) throw notFound('The logo');
     res.type(logo.type).send(logo.bytes);
   });
-  app.put('/api/business/logo', express.raw({ type: () => true, limit: MAX_LOGO }), (req, res) => {
+  app.put('/api/business/logo', express.raw({ type: () => true, limit: MAX_LOGO }), async (req, res) => {
     if (!Buffer.isBuffer(req.body)) throw invalid('Choose a PNG or JPEG image.');
-    businessService.saveLogo(req.book.db, req.body);
+    await businessService.saveLogo(req.book.db, req.body);
     res.status(204).end();
   });
-  app.delete('/api/business/logo', (req, res) => {
-    businessService.removeLogo(req.book.db);
+  app.delete('/api/business/logo', async (req, res) => {
+    await businessService.removeLogo(req.book.db);
     res.status(204).end();
   });
 
-  app.get('/api/customers', (req, res) => res.json(customers.listCustomers(req.book.db, v.parse(v.listFilterSchema, req.query))));
-  app.post('/api/customers', (req, res) => {
-    res.status(201).json(customers.createCustomer(req.book.db, v.parse(v.customerSchema, req.body)));
+  app.get('/api/customers', async (req, res) => res.json(await customers.listCustomers(req.book.db, v.parse(v.listFilterSchema, req.query))));
+  app.post('/api/customers', async (req, res) => {
+    res.status(201).json(await customers.createCustomer(req.book.db, v.parse(v.customerSchema, req.body)));
   });
-  app.put('/api/customers/:id', (req, res) => {
-    res.json(customers.updateCustomer(req.book.db, req.id, v.parse(v.customerSchema, req.body)));
+  app.put('/api/customers/:id', async (req, res) => {
+    res.json(await customers.updateCustomer(req.book.db, req.id, v.parse(v.customerSchema, req.body)));
   });
-  app.post('/api/customers/:id/archive', (req, res) => res.json(customers.setCustomerArchived(req.book.db, req.id, true)));
-  app.post('/api/customers/:id/restore', (req, res) => res.json(customers.setCustomerArchived(req.book.db, req.id, false)));
+  app.post('/api/customers/:id/archive', async (req, res) => res.json(await customers.setCustomerArchived(req.book.db, req.id, true)));
+  app.post('/api/customers/:id/restore', async (req, res) => res.json(await customers.setCustomerArchived(req.book.db, req.id, false)));
 
-  app.get('/api/items', (req, res) => res.json(items.listItems(req.book.db, v.parse(v.listFilterSchema, req.query))));
-  app.post('/api/items', (req, res) => {
-    res.status(201).json(items.createItem(req.book.db, v.parse(v.itemSchema, req.body)));
+  app.get('/api/items', async (req, res) => res.json(await items.listItems(req.book.db, v.parse(v.listFilterSchema, req.query))));
+  app.post('/api/items', async (req, res) => {
+    res.status(201).json(await items.createItem(req.book.db, v.parse(v.itemSchema, req.body)));
   });
-  app.put('/api/items/:id', (req, res) => {
-    res.json(items.updateItem(req.book.db, req.id, v.parse(v.itemSchema, req.body)));
+  app.put('/api/items/:id', async (req, res) => {
+    res.json(await items.updateItem(req.book.db, req.id, v.parse(v.itemSchema, req.body)));
   });
-  app.post('/api/items/:id/archive', (req, res) => res.json(items.setItemArchived(req.book.db, req.id, true)));
-  app.post('/api/items/:id/restore', (req, res) => res.json(items.setItemArchived(req.book.db, req.id, false)));
+  app.post('/api/items/:id/archive', async (req, res) => res.json(await items.setItemArchived(req.book.db, req.id, true)));
+  app.post('/api/items/:id/restore', async (req, res) => res.json(await items.setItemArchived(req.book.db, req.id, false)));
 
-  app.get('/api/invoices', (req, res) => {
-    res.json(invoices.listInvoices(req.book.db, v.parse(v.invoiceFilterSchema, req.query), clock()));
+  app.get('/api/invoices', async (req, res) => {
+    res.json(await invoices.listInvoices(req.book.db, v.parse(v.invoiceFilterSchema, req.query), clock()));
   });
-  app.post('/api/invoices', (req, res) => {
-    const invoice = invoices.createInvoice(req.book.db, v.parse(v.invoiceSchema, req.body), clock());
+  app.post('/api/invoices', async (req, res) => {
+    const invoice = await invoices.createInvoice(req.book.db, v.parse(v.invoiceSchema, req.body), clock());
     logger.info('Invoice created', { number: invoice.number });
     res.status(201).json(invoice);
   });
-  app.get('/api/invoices/:id', (req, res) => res.json(invoices.getInvoice(req.book.db, req.id, clock())));
-  app.post('/api/invoices/:id/cancel', (req, res) => {
-    const invoice = invoices.cancelInvoice(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason, clock());
+  app.get('/api/invoices/:id', async (req, res) => res.json(await invoices.getInvoice(req.book.db, req.id, clock())));
+  app.post('/api/invoices/:id/cancel', async (req, res) => {
+    const invoice = await invoices.cancelInvoice(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason, clock());
     logger.info('Invoice cancelled', { number: invoice.number });
     res.json(invoice);
   });
   app.get('/api/invoices/:id/pdf', async (req, res) => {
-    const invoice = invoices.getInvoice(req.book.db, req.id, clock());
+    const invoice = await invoices.getInvoice(req.book.db, req.id, clock());
     const copy = COPY_LABELS[req.query.copy] ?? COPY_LABELS.original;
-    sendPdf(res, invoice.number, await invoicePdf(invoice, businessService.getLogo(req.book.db), copy));
+    sendPdf(res, invoice.number, await invoicePdf(invoice, await businessService.getLogo(req.book.db), copy));
   });
 
   app.post('/api/invoices/:id/email', async (req, res) => {
     const { to, message } = v.parse(v.sendInvoiceSchema, req.body);
-    const invoice = invoices.getInvoice(req.book.db, req.id, clock());
+    const invoice = await invoices.getInvoice(req.book.db, req.id, clock());
     if (invoice.state === 'cancelled') throw conflict('A cancelled invoice cannot be sent.');
     if (!mailer.sends) throw new AppError(503, 'Email is not set up on this server. Download the PDF and send it yourself.');
-    invoiceEmails.reserve(`invoice-mail:${req.user.id}`, 'You have sent the most emails allowed in one day.');
-    const pdf = await invoicePdf(invoice, businessService.getLogo(req.book.db), COPY_LABELS.original);
+    await invoiceEmails.reserve(`invoice-mail:${req.user.id}`, 'You have sent the most emails allowed in one day.');
+    const pdf = await invoicePdf(invoice, await businessService.getLogo(req.book.db), COPY_LABELS.original);
     await mailer.send({
       to,
       // Replies go to the business, not to the address of the server.
@@ -187,59 +187,59 @@ export function createApp({
       text: message || invoiceMessage(invoice),
       attachments: [{ filename: `${invoice.number.replaceAll('/', '-')}.pdf`, content: pdf }],
     });
-    record(req.book.db, 'Invoice emailed', invoice.number, `To ${to}`);
+    await record(req.book.db, 'Invoice emailed', invoice.number, `To ${to}`);
     res.status(204).end();
   });
 
-  app.get('/api/quotations', (req, res) => {
-    res.json(quotations.listQuotations(req.book.db, v.parse(v.quotationFilterSchema, req.query), clock()));
+  app.get('/api/quotations', async (req, res) => {
+    res.json(await quotations.listQuotations(req.book.db, v.parse(v.quotationFilterSchema, req.query), clock()));
   });
-  app.post('/api/quotations', (req, res) => {
-    res.status(201).json(quotations.createQuotation(req.book.db, v.parse(v.quotationSchema, req.body), clock()));
+  app.post('/api/quotations', async (req, res) => {
+    res.status(201).json(await quotations.createQuotation(req.book.db, v.parse(v.quotationSchema, req.body), clock()));
   });
-  app.get('/api/quotations/:id', (req, res) => res.json(quotations.getQuotation(req.book.db, req.id, clock())));
-  app.put('/api/quotations/:id', (req, res) => {
-    res.json(quotations.updateQuotation(req.book.db, req.id, v.parse(v.quotationSchema, req.body), clock()));
+  app.get('/api/quotations/:id', async (req, res) => res.json(await quotations.getQuotation(req.book.db, req.id, clock())));
+  app.put('/api/quotations/:id', async (req, res) => {
+    res.json(await quotations.updateQuotation(req.book.db, req.id, v.parse(v.quotationSchema, req.body), clock()));
   });
-  app.put('/api/quotations/:id/status', (req, res) => {
-    res.json(quotations.setQuotationStatus(req.book.db, req.id, v.parse(v.quotationStatusSchema, req.body).status, clock()));
+  app.put('/api/quotations/:id/status', async (req, res) => {
+    res.json(await quotations.setQuotationStatus(req.book.db, req.id, v.parse(v.quotationStatusSchema, req.body).status, clock()));
   });
   app.get('/api/quotations/:id/pdf', async (req, res) => {
-    const quotation = quotations.getQuotation(req.book.db, req.id, clock());
-    sendPdf(res, quotation.number, await quotationPdf(quotation, businessService.getLogo(req.book.db)));
+    const quotation = await quotations.getQuotation(req.book.db, req.id, clock());
+    sendPdf(res, quotation.number, await quotationPdf(quotation, await businessService.getLogo(req.book.db)));
   });
 
-  app.get('/api/credit-notes', (req, res) => {
-    res.json(creditNotes.listCreditNotes(req.book.db, v.parse(v.documentFilterSchema, req.query)));
+  app.get('/api/credit-notes', async (req, res) => {
+    res.json(await creditNotes.listCreditNotes(req.book.db, v.parse(v.documentFilterSchema, req.query)));
   });
-  app.post('/api/credit-notes', (req, res) => {
-    const note = creditNotes.createCreditNote(req.book.db, v.parse(v.creditNoteSchema, req.body), clock());
+  app.post('/api/credit-notes', async (req, res) => {
+    const note = await creditNotes.createCreditNote(req.book.db, v.parse(v.creditNoteSchema, req.body), clock());
     logger.info('Credit note created', { number: note.number });
     res.status(201).json(note);
   });
-  app.get('/api/credit-notes/:id', (req, res) => res.json(creditNotes.getCreditNote(req.book.db, req.id, clock())));
-  app.post('/api/credit-notes/:id/cancel', (req, res) => {
-    res.json(creditNotes.cancelCreditNote(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason, clock()));
+  app.get('/api/credit-notes/:id', async (req, res) => res.json(await creditNotes.getCreditNote(req.book.db, req.id, clock())));
+  app.post('/api/credit-notes/:id/cancel', async (req, res) => {
+    res.json(await creditNotes.cancelCreditNote(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason, clock()));
   });
   app.get('/api/credit-notes/:id/pdf', async (req, res) => {
-    const note = creditNotes.getCreditNote(req.book.db, req.id, clock());
-    sendPdf(res, note.number, await creditNotePdf(note, businessService.getLogo(req.book.db)));
+    const note = await creditNotes.getCreditNote(req.book.db, req.id, clock());
+    sendPdf(res, note.number, await creditNotePdf(note, await businessService.getLogo(req.book.db)));
   });
 
-  app.get('/api/payments', (req, res) => {
-    res.json(payments.listPayments(req.book.db, v.parse(v.documentFilterSchema, req.query)));
+  app.get('/api/payments', async (req, res) => {
+    res.json(await payments.listPayments(req.book.db, v.parse(v.documentFilterSchema, req.query)));
   });
-  app.post('/api/payments', (req, res) => {
-    res.status(201).json(payments.recordPayment(req.book.db, v.parse(v.paymentSchema, req.body), clock()));
+  app.post('/api/payments', async (req, res) => {
+    res.status(201).json(await payments.recordPayment(req.book.db, v.parse(v.paymentSchema, req.body), clock()));
   });
-  app.delete('/api/payments/:id', (req, res) => {
-    payments.removePayment(req.book.db, req.id);
+  app.delete('/api/payments/:id', async (req, res) => {
+    await payments.removePayment(req.book.db, req.id);
     res.status(204).end();
   });
 
-  app.get('/api/summary/:month', (req, res) => res.json(monthlySummary(req.book.db, v.parse(v.monthSchema, req.params.month))));
-  app.get('/api/summary/:month/csv', (req, res) => {
-    const summary = monthlySummary(req.book.db, v.parse(v.monthSchema, req.params.month));
+  app.get('/api/summary/:month', async (req, res) => res.json(await monthlySummary(req.book.db, v.parse(v.monthSchema, req.params.month))));
+  app.get('/api/summary/:month/csv', async (req, res) => {
+    const summary = await monthlySummary(req.book.db, v.parse(v.monthSchema, req.params.month));
     const table = req.query.table;
     if (table && !summary.tables.some((entry) => entry.id === table)) throw notFound('This table');
     res
@@ -247,61 +247,61 @@ export function createApp({
       .type('text/csv')
       .send(summaryToCsv(summary, table));
   });
-  app.get('/api/summary/:month/json', (req, res) => {
-    const summary = monthlySummary(req.book.db, v.parse(v.monthSchema, req.params.month));
-    const content = JSON.stringify(summaryToJson(summary, businessService.getBusiness(req.book.db)), null, 2);
+  app.get('/api/summary/:month/json', async (req, res) => {
+    const summary = await monthlySummary(req.book.db, v.parse(v.monthSchema, req.params.month));
+    const content = JSON.stringify(summaryToJson(summary, await businessService.getBusiness(req.book.db)), null, 2);
     res.attachment(`gst-${summary.month}.json`).type('application/json').send(content);
   });
 
-  const buildReport = (req) => {
+  const buildReport = async (req) => {
     const today = clock();
     const { from = reports.defaultFrom(today), to = today, customerId } = v.parse(v.reportSchema, req.query);
     if (from > to) throw invalid('The first day must be before the last day.');
     const { db } = req.book;
     switch (req.params.name) {
       case 'ageing':
-        return reports.ageingReport(db, today);
+        return await reports.ageingReport(db, today);
       case 'statement':
         if (!customerId) throw invalid('Choose a customer.');
-        return reports.customerStatement(db, customerId, from, to);
+        return await reports.customerStatement(db, customerId, from, to);
       case 'sales':
-        return reports.salesRegister(db, from, to);
+        return await reports.salesRegister(db, from, to);
       case 'items':
-        return reports.itemSales(db, from, to);
+        return await reports.itemSales(db, from, to);
       default:
         throw notFound('This report');
     }
   };
-  app.get('/api/reports/:name', (req, res) => res.json(buildReport(req)));
-  app.get('/api/reports/:name/csv', (req, res) => {
-    const report = buildReport(req);
+  app.get('/api/reports/:name', async (req, res) => res.json(await buildReport(req)));
+  app.get('/api/reports/:name/csv', async (req, res) => {
+    const report = await buildReport(req);
     res
       .attachment(`${req.params.name}-${clock()}.csv`)
       .type('text/csv')
       .send(csvFile([`"${report.title.replaceAll('"', '""')}"`, '', ...tableToCsv(report)]));
   });
 
-  app.put('/api/business/lock', (req, res) => {
-    setLock(req.book.db, v.parse(v.lockSchema, req.body).lockedUntil, clock());
+  app.put('/api/business/lock', async (req, res) => {
+    await setLock(req.book.db, v.parse(v.lockSchema, req.body).lockedUntil, clock());
     res.status(204).end();
   });
-  app.get('/api/activity', (req, res) => res.json(listActivity(req.book.db, v.parse(v.pageSchema, req.query).page)));
+  app.get('/api/activity', async (req, res) => res.json(await listActivity(req.book.db, v.parse(v.pageSchema, req.query).page)));
 
-  app.get('/api/status', (req, res) => {
-    const count = (table) => req.book.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  app.get('/api/status', async (req, res) => {
+    const count = async (table) => (await req.book.db.get(`SELECT COUNT(*) AS n FROM ${table}`)).n;
     res.json({
       version: VERSION,
       startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
       databaseBytes: req.book.sizeInBytes(),
-      databaseHealthy: req.book.db.pragma('quick_check', { simple: true }) === 'ok',
+      databaseHealthy: await req.book.db.quickCheck(),
       lastBackupAt: existsSync(backupLog(req.book)) ? readFileSync(backupLog(req.book), 'utf8') : null,
       counts: {
-        invoices: count('invoices'),
-        quotations: count('quotations'),
-        creditNotes: count('credit_notes'),
-        payments: count('payments'),
-        customers: count('customers'),
-        items: count('items'),
+        invoices: await count('invoices'),
+        quotations: await count('quotations'),
+        creditNotes: await count('credit_notes'),
+        payments: await count('payments'),
+        customers: await count('customers'),
+        items: await count('items'),
       },
     });
   });
@@ -312,7 +312,7 @@ export function createApp({
       res.download(file, `gst-invoicing-backup-${clock()}.db`, (error) => (error ? reject(error) : resolve()));
     }).finally(() => rm(file, { force: true }));
     writeFileSync(backupLog(req.book), new Date().toISOString());
-    record(req.book.db, 'Backup downloaded', 'All data');
+    await record(req.book.db, 'Backup downloaded', 'All data');
   });
   app.post('/api/restore', async (req, res) => {
     const upload = path.join(req.book.dataDir, `upload-${randomUUID()}.tmp`);
@@ -320,7 +320,7 @@ export function createApp({
       // Straight to disk: a large file must not fill the memory.
       await pipeline(req, limitBytes(MAX_BACKUP_BYTES), createWriteStream(upload, { mode: 0o600 }));
       await req.book.restore(upload);
-      record(req.book.db, 'Backup restored', 'All data');
+      await record(req.book.db, 'Backup restored', 'All data');
     } finally {
       await rm(upload, { force: true });
     }

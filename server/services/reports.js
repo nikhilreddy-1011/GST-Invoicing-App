@@ -16,14 +16,10 @@ const AGE_GROUPS = [
 ];
 
 /** Who owes money, and for how long it has been late. */
-export function ageingReport(db, today) {
-  const unpaid = db
-    .prepare(
-      `SELECT c.id, c.name AS customerName, c.gstin, i.due_date AS dueDate, b.balance
+export async function ageingReport(db, today) {
+  const unpaid = await db.all(`SELECT c.id, c.name AS customerName, c.gstin, i.due_date AS dueDate, b.balance
        FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id JOIN customers c ON c.id = i.customer_id
-       WHERE b.balance <> 0`,
-    )
-    .all();
+       WHERE b.balance <> 0`);
   const customers = new Map();
   for (const invoice of unpaid) {
     if (!customers.has(invoice.id)) {
@@ -45,11 +41,10 @@ export function ageingReport(db, today) {
 }
 
 /** Everything between the business and one customer, with a running balance. */
-export function customerStatement(db, customerId, from, to) {
-  const customer = getCustomer(db, customerId);
-  const entries = db
-    .prepare(
-      `SELECT invoice_date AS date, 1 AS step, 'Invoice' AS kind, number, total AS charge, NULL AS credit
+export async function customerStatement(db, customerId, from, to) {
+  const customer = await getCustomer(db, customerId);
+  const entries = await db.all(
+    `SELECT invoice_date AS date, 1 AS step, 'Invoice' AS kind, number, total AS charge, NULL AS credit
          FROM invoices WHERE customer_id = @customerId AND status = 'issued' AND invoice_date <= @to
        UNION ALL
        SELECT c.note_date, 2, 'Credit note', c.number, NULL, c.total
@@ -60,8 +55,8 @@ export function customerStatement(db, customerId, from, to) {
          FROM payments p JOIN invoices i ON i.id = p.invoice_id
          WHERE i.customer_id = @customerId AND p.payment_date <= @to
        ORDER BY 1, 2, 4`,
-    )
-    .all({ customerId, to });
+    { customerId, to },
+  );
 
   let balance = 0;
   const rows = [];
@@ -90,10 +85,9 @@ export function customerStatement(db, customerId, from, to) {
 }
 
 /** Every invoice and credit note of a period, one row each. */
-export function salesRegister(db, from, to) {
-  const rows = db
-    .prepare(
-      `SELECT invoice_date AS date, 'Invoice' AS kind, number, customer_name AS customerName, customer_gstin AS gstin,
+export async function salesRegister(db, from, to) {
+  const rows = await db.all(
+    `SELECT invoice_date AS date, 'Invoice' AS kind, number, customer_name AS customerName, customer_gstin AS gstin,
          taxable, igst, cgst, sgst, round_off AS roundOff, total
        FROM invoices WHERE status = 'issued' AND invoice_date BETWEEN @from AND @to
        UNION ALL
@@ -102,8 +96,8 @@ export function salesRegister(db, from, to) {
        FROM credit_notes c JOIN invoices i ON i.id = c.invoice_id
        WHERE c.status = 'issued' AND c.note_date BETWEEN @from AND @to
        ORDER BY 1, 3`,
-    )
-    .all({ from, to });
+    { from, to },
+  );
   return {
     title: 'Sales register',
     help: `${formatDate(from)} to ${formatDate(to)}. Credit notes are shown as negative amounts.`,
@@ -121,10 +115,9 @@ export function salesRegister(db, from, to) {
 }
 
 /** What sells best, after returns. */
-export function itemSales(db, from, to) {
-  const rows = db
-    .prepare(
-      `SELECT description, hsn_sac AS hsnSac, unit, SUM(qty) AS qtyMilli, SUM(taxable) AS taxable, SUM(tax) AS tax, COUNT(DISTINCT invoice_id) AS invoices
+export async function itemSales(db, from, to) {
+  const rows = await db.all(
+    `SELECT description, hsn_sac AS hsnSac, unit, SUM(qty) AS qtyMilli, SUM(taxable) AS taxable, SUM(tax) AS tax, COUNT(DISTINCT invoice_id) AS invoices
        FROM (
          SELECT l.description, l.hsn_sac, l.unit, l.qty_milli AS qty, l.taxable, l.cgst + l.sgst + l.igst AS tax, l.invoice_id
          FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
@@ -135,8 +128,8 @@ export function itemSales(db, from, to) {
          WHERE c.status = 'issued' AND c.note_date BETWEEN @from AND @to
        )
        GROUP BY description, hsn_sac, unit ORDER BY taxable DESC, description`,
-    )
-    .all({ from, to });
+    { from, to },
+  );
   return {
     title: 'Sales by item',
     help: `${formatDate(from)} to ${formatDate(to)}, before GST and after credit notes.`,

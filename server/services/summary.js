@@ -10,23 +10,21 @@ const RATE = { key: 'rateBp', label: 'Rate', type: 'rate' };
 const PLACE = { key: 'placeOfSupply', label: 'Place of supply', type: 'state' };
 
 /** Every issued invoice line and credit note line of the month in one shape. Credit notes have sign -1. */
-function loadEntries(db, month) {
+async function loadEntries(db, month) {
   const range = { from: `${month}-01`, to: `${month}-31` };
   const supply = `i.customer_name AS customerName, i.customer_gstin AS gstin, i.place_of_supply AS placeOfSupply,
     i.is_inter_state AS isInterState, i.total AS invoiceTotal, i.invoice_date AS invoiceDate,
     l.hsn_sac AS hsnSac, l.description, l.unit, l.rate_bp AS rateBp`;
-  const sales = db
-    .prepare(
-      `SELECT 1 AS sign, i.number, i.invoice_date AS date, i.total AS documentTotal, ${supply},
+  const sales = await db.all(
+    `SELECT 1 AS sign, i.number, i.invoice_date AS date, i.total AS documentTotal, ${supply},
          l.qty_milli AS qtyMilli, l.taxable, l.igst, l.cgst, l.sgst
        FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
        WHERE i.status = 'issued' AND i.invoice_date BETWEEN @from AND @to
        ORDER BY i.invoice_date, i.id, l.position`,
-    )
-    .all(range);
-  const credits = db
-    .prepare(
-      `SELECT -1 AS sign, c.number, c.note_date AS date, c.total AS documentTotal, i.number AS invoiceNumber, ${supply},
+    range,
+  );
+  const credits = await db.all(
+    `SELECT -1 AS sign, c.number, c.note_date AS date, c.total AS documentTotal, i.number AS invoiceNumber, ${supply},
          cl.qty_milli AS qtyMilli, cl.taxable, cl.igst, cl.cgst, cl.sgst
        FROM credit_note_lines cl
        JOIN credit_notes c ON c.id = cl.credit_note_id
@@ -34,8 +32,8 @@ function loadEntries(db, month) {
        JOIN invoices i ON i.id = c.invoice_id
        WHERE c.status = 'issued' AND c.note_date BETWEEN @from AND @to
        ORDER BY c.note_date, c.id, l.position`,
-    )
-    .all(range);
+    range,
+  );
   return [...sales, ...credits];
 }
 
@@ -89,29 +87,28 @@ function nilRatedRows(entries) {
     .map(({ kind, taxable }) => ({ kind, taxable }));
 }
 
-function documentRows(db, month) {
-  const count = (table, dateColumn, kind) => {
-    const rows = db.prepare(`SELECT number, status FROM ${table} WHERE ${dateColumn} BETWEEN ? AND ? ORDER BY fy, seq`).all(`${month}-01`, `${month}-31`);
+async function documentRows(db, month) {
+  const count = async (table, dateColumn, kind) => {
+    const rows = await db.all(`SELECT number, status FROM ${table} WHERE ${dateColumn} BETWEEN ? AND ? ORDER BY fy, seq`, [`${month}-01`, `${month}-31`]);
     if (!rows.length) return [];
     const cancelled = rows.filter((row) => row.status === 'cancelled').length;
     return [{ kind, first: rows[0].number, last: rows.at(-1).number, count: rows.length, cancelled, net: rows.length - cancelled }];
   };
-  return [...count('invoices', 'invoice_date', 'Invoices'), ...count('credit_notes', 'note_date', 'Credit notes')];
+  return [...(await count('invoices', 'invoice_date', 'Invoices')), ...(await count('credit_notes', 'note_date', 'Credit notes'))];
 }
 
 /** Totals straight from the document headers, used to prove that the line-by-line tables add up. */
-function headerTotals(db, month) {
-  const total = (table, dateColumn) =>
-    db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(taxable), 0) AS taxable, COALESCE(SUM(igst), 0) AS igst,
+async function headerTotals(db, month) {
+  const total = async (table, dateColumn) =>
+    await db.get(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(taxable), 0) AS taxable, COALESCE(SUM(igst), 0) AS igst,
            COALESCE(SUM(cgst), 0) AS cgst, COALESCE(SUM(sgst), 0) AS sgst,
            COALESCE(SUM(round_off), 0) AS roundOff, COALESCE(SUM(total), 0) AS total
          FROM ${table} WHERE status = 'issued' AND ${dateColumn} BETWEEN ? AND ?`,
-      )
-      .get(`${month}-01`, `${month}-31`);
-  const invoices = total('invoices', 'invoice_date');
-  const creditNotes = total('credit_notes', 'note_date');
+      [`${month}-01`, `${month}-31`],
+    );
+  const invoices = await total('invoices', 'invoice_date');
+  const creditNotes = await total('credit_notes', 'note_date');
   const net = {};
   for (const field of [...TAX_FIELDS, 'roundOff', 'total']) net[field] = invoices[field] - creditNotes[field];
   return { invoices, creditNotes, net };
@@ -121,8 +118,8 @@ function headerTotals(db, month) {
  * The monthly summary. Each table carries its own column definitions, so the
  * screen, the CSV file and the JSON file all show the same thing.
  */
-export function monthlySummary(db, month) {
-  const entries = loadEntries(db, month);
+export async function monthlySummary(db, month) {
+  const entries = await loadEntries(db, month);
   const taxed = entries.filter((entry) => entry.rateBp > 0);
   const nilRated = entries.filter((entry) => entry.rateBp === 0);
   const sales = taxed.filter((entry) => entry.sign === 1);
@@ -253,7 +250,7 @@ export function monthlySummary(db, month) {
         { key: 'cancelled', label: 'Cancelled', type: 'number' },
         { key: 'net', label: 'Net issued', type: 'number' },
       ],
-      rows: documentRows(db, month),
+      rows: await documentRows(db, month),
     },
     {
       id: 'rates',
@@ -289,7 +286,7 @@ export function monthlySummary(db, month) {
     },
   ];
 
-  const totals = headerTotals(db, month);
+  const totals = await headerTotals(db, month);
   const lineTotals = group(entries, [])[0] ?? { taxable: 0, igst: 0, cgst: 0, sgst: 0 };
   const split = (rows) => {
     const sum = group(rows, [])[0] ?? { taxable: 0, igst: 0, cgst: 0, sgst: 0 };

@@ -98,13 +98,13 @@ it('CSV text cannot run as a spreadsheet formula', () => {
   assert.match(csv, /"'=HYPERLINK\(""x""\)"/);
 });
 
-it('the sample business reconciles in every month, whatever the date it is loaded on', () => {
+it('the sample business reconciles in every month, whatever the date it is loaded on', async () => {
   for (const today of ['2026-12-25', '2027-01-01', '2027-03-31', '2027-04-01', '2028-02-29']) {
-    const { store, cleanUp } = temporaryStore();
-    loadSampleData(store.db, today);
-    const months = store.db.prepare('SELECT DISTINCT substr(invoice_date, 1, 7) AS month FROM invoices').all();
-    for (const { month } of months) assert.equal(monthlySummary(store.db, month).reconciled, true, `${today} ${month}`);
-    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM invoices i WHERE i.invoice_date > ?').get(today).n, 0);
-    cleanUp();
+    const { store, cleanUp } = await temporaryStore();
+    await loadSampleData(store.db, today);
+    const months = await store.db.all('SELECT DISTINCT substr(invoice_date, 1, 7) AS month FROM invoices');
+    for (const { month } of months) assert.equal((await monthlySummary(store.db, month)).reconciled, true, `${today} ${month}`);
+    assert.equal((await store.db.get('SELECT COUNT(*) AS n FROM invoices i WHERE i.invoice_date > ?', [today])).n, 0);
+    await cleanUp();
   }
 });

@@ -109,10 +109,10 @@ describe('Numbering', () => {
     assert.equal(body.number, 'INV/25-26/0001');
   });
 
-  it('cannot be duplicated or deleted in the database', () => {
-    const { db } = app.accounts.book(1);
-    assert.throws(() => db.prepare("UPDATE invoices SET number = 'INV/26-27/0001' WHERE seq = 2 AND fy = '26-27'").run(), /UNIQUE/);
-    assert.throws(() => db.prepare('DELETE FROM invoices WHERE id = 1').run(), /cannot be deleted/);
+  it('cannot be duplicated or deleted in the database', async () => {
+    const { db } = await app.accounts.book(1);
+    await assert.rejects(db.run("UPDATE invoices SET number = 'INV/26-27/0001' WHERE seq = 2 AND fy = '26-27'"), /UNIQUE/);
+    await assert.rejects(db.run('DELETE FROM invoices WHERE id = 1'), /cannot be deleted/);
   });
 
   it('keeps the number of a cancelled invoice', async () => {

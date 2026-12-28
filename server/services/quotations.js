@@ -26,25 +26,24 @@ const toSummary = (row) => ({
 
 const FROM = 'FROM quotations q LEFT JOIN invoices i ON i.id = q.invoice_id';
 
-export function listQuotations(db, filters, today) {
+export async function listQuotations(db, filters, today) {
   const filter = new Filter();
   if (filters.q) filter.add("(q.number LIKE @q ESCAPE '\\' OR q.customer_name LIKE @q ESCAPE '\\')", { q: likePattern(filters.q) });
   if (filters.status) filter.add(`${STATE} = @status`, { status: filters.status });
   if (filters.from) filter.add('q.quotation_date >= @from', { from: filters.from });
   if (filters.to) filter.add('q.quotation_date <= @to', { to: filters.to });
   const params = { ...filter.params, today };
-  const totals = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(q.total), 0) AS total ${FROM} ${filter.where}`).get(params);
-  const rows = db
-    .prepare(
-      `SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} ${filter.where}
+  const totals = await db.get(`SELECT COUNT(*) AS count, COALESCE(SUM(q.total), 0) AS total ${FROM} ${filter.where}`, params);
+  const rows = await db.all(
+    `SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} ${filter.where}
        ORDER BY q.quotation_date DESC, q.id DESC LIMIT @limit OFFSET @offset`,
-    )
-    .all({ ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE });
+    { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
+  );
   return { rows: rows.map(toSummary), ...totals, page: filters.page, pages: Math.max(1, Math.ceil(totals.count / PAGE_SIZE)) };
 }
 
-export function getQuotation(db, id, today) {
-  const row = db.prepare(`SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} WHERE q.id = @id`).get({ id, today });
+export async function getQuotation(db, id, today) {
+  const row = await db.get(`SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} WHERE q.id = @id`, { id, today });
   if (!row) throw notFound('This quotation');
   return {
     ...toSummary(row),
@@ -62,14 +61,14 @@ export function getQuotation(db, id, today) {
     sgst: row.sgst,
     igst: row.igst,
     roundOff: row.round_off,
-    lines: db.prepare('SELECT * FROM quotation_lines WHERE quotation_id = ? ORDER BY position').all(id).map(toLine),
+    lines: (await db.all('SELECT * FROM quotation_lines WHERE quotation_id = ? ORDER BY position', [id])).map(toLine),
   };
 }
 
 /** Check the input and work out every column that a new and a changed quotation share. */
-function prepare(db, input) {
-  const business = requireBusiness(db);
-  const customer = getCustomer(db, input.customerId);
+async function prepare(db, input) {
+  const business = await requireBusiness(db);
+  const customer = await getCustomer(db, input.customerId);
   if (customer.archived) throw invalidField('customerId', 'This customer is archived. Restore it or choose another.');
   if (input.validUntil < input.quotationDate) throw invalidField('validUntil', 'This day cannot be before the quotation date.');
   const isInterState = business.stateCode !== input.placeOfSupply;
@@ -95,71 +94,69 @@ function prepare(db, input) {
   };
 }
 
-function saveLines(db, quotationId, lines) {
-  db.prepare('DELETE FROM quotation_lines WHERE quotation_id = ?').run(quotationId);
-  const insert = db.prepare(
-    `INSERT INTO quotation_lines (
+async function saveLines(db, quotationId, lines) {
+  await db.run('DELETE FROM quotation_lines WHERE quotation_id = ?', [quotationId]);
+  const insertSql = `INSERT INTO quotation_lines (
        quotation_id, position, item_id, description, hsn_sac, unit, qty_milli, price_paise, discount_type,
        discount_value, rate_bp, gross, discount, taxable, cgst, sgst, igst, total
      ) VALUES (
        @quotationId, @position, @itemId, @description, @hsnSac, @unit, @qtyMilli, @pricePaise, @discountType,
        @discountValue, @rateBp, @gross, @discount, @taxable, @cgst, @sgst, @igst, @total
-     )`,
-  );
-  lines.forEach((line, index) => insert.run({ ...line, quotationId, position: index + 1 }));
+     )`;
+  for (const [index, line] of lines.entries()) await db.run(insertSql, { ...line, quotationId, position: index + 1 });
 }
 
-export function createQuotation(db, input, today) {
-  const { business, lines, columns } = prepare(db, input);
-  return db.transaction(() => {
-    const numbering = takeNextNumber(db, 'quotation', business.quotationPrefix, input.quotationDate);
-    const { lastInsertRowid: id } = db
-      .prepare(
-        `INSERT INTO quotations (
+export async function createQuotation(db, input, today) {
+  const { business, lines, columns } = await prepare(db, input);
+  return await db.transaction(async (tx) => {
+    const numbering = await takeNextNumber(tx, 'quotation', business.quotationPrefix, input.quotationDate);
+    const { lastInsertRowid: id } = await tx.run(
+      `INSERT INTO quotations (
            number, fy, seq, quotation_date, valid_until, customer_id, supplier_json, customer_json, customer_name, place_of_supply,
            is_inter_state, ship_to, notes, terms, gross, discount, taxable, cgst, sgst, igst, round_off, total
          ) VALUES (
            @number, @fy, @seq, @quotationDate, @validUntil, @customerId, @supplierJson, @customerJson, @customerName, @placeOfSupply,
            @isInterState, @shipTo, @notes, @terms, @gross, @discount, @taxable, @cgst, @sgst, @igst, @roundOff, @total
          )`,
-      )
-      .run({ ...columns, ...numbering });
-    saveLines(db, id, lines);
-    record(db, 'Quotation created', numbering.number, `${columns.customerName}, ${formatRupees(columns.total)}`);
-    return getQuotation(db, id, today);
-  })();
+      { ...columns, ...numbering },
+    );
+    await saveLines(tx, id, lines);
+    await record(tx, 'Quotation created', numbering.number, `${columns.customerName}, ${formatRupees(columns.total)}`);
+    return await getQuotation(tx, id, today);
+  });
 }
 
-export function updateQuotation(db, id, input, today) {
-  const before = getQuotation(db, id, today);
+export async function updateQuotation(db, id, input, today) {
+  const before = await getQuotation(db, id, today);
   if (before.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
-  const { lines, columns } = prepare(db, input);
-  return db.transaction(() => {
-    db.prepare(
+  const { lines, columns } = await prepare(db, input);
+  return await db.transaction(async (tx) => {
+    await tx.run(
       `UPDATE quotations SET quotation_date = @quotationDate, valid_until = @validUntil, customer_id = @customerId,
          supplier_json = @supplierJson, customer_json = @customerJson, customer_name = @customerName, place_of_supply = @placeOfSupply,
          is_inter_state = @isInterState, ship_to = @shipTo, notes = @notes, terms = @terms, gross = @gross, discount = @discount,
          taxable = @taxable, cgst = @cgst, sgst = @sgst, igst = @igst, round_off = @roundOff, total = @total, status = 'open'
        WHERE id = @id`,
-    ).run({ ...columns, id });
-    saveLines(db, id, lines);
-    record(db, 'Quotation changed', before.number, `Total: ${formatRupees(before.total)} → ${formatRupees(columns.total)}`);
-    return getQuotation(db, id, today);
-  })();
+      { ...columns, id },
+    );
+    await saveLines(tx, id, lines);
+    await record(tx, 'Quotation changed', before.number, `Total: ${formatRupees(before.total)} → ${formatRupees(columns.total)}`);
+    return await getQuotation(tx, id, today);
+  });
 }
 
-export function setQuotationStatus(db, id, status, today) {
-  const quotation = getQuotation(db, id, today);
+export async function setQuotationStatus(db, id, status, today) {
+  const quotation = await getQuotation(db, id, today);
   if (quotation.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
-  return db.transaction(() => {
-    db.prepare('UPDATE quotations SET status = ? WHERE id = ?').run(status, id);
-    record(db, `Quotation ${status === 'open' ? 'reopened' : status}`, quotation.number);
-    return getQuotation(db, id, today);
-  })();
+  return await db.transaction(async (tx) => {
+    await tx.run('UPDATE quotations SET status = ? WHERE id = ?', [status, id]);
+    await record(tx, `Quotation ${status === 'open' ? 'reopened' : status}`, quotation.number);
+    return await getQuotation(tx, id, today);
+  });
 }
 
 /** Link a quotation to the invoice made from it. Runs inside the transaction that creates the invoice. */
-export function markInvoiced(db, id, invoiceId) {
-  const linked = db.prepare("UPDATE quotations SET status = 'invoiced', invoice_id = ? WHERE id = ? AND status <> 'invoiced'").run(invoiceId, id);
+export async function markInvoiced(db, id, invoiceId) {
+  const linked = await db.run("UPDATE quotations SET status = 'invoiced', invoice_id = ? WHERE id = ? AND status <> 'invoiced'", [invoiceId, id]);
   if (linked.changes === 0) throw conflict('This quotation is already an invoice.');
 }
