@@ -1,0 +1,55 @@
+# Changelog
+
+## 1.2.0
+
+New
+
+- Sign up needs an email address and a 6-digit code sent to it. One email can have only one account. Older accounts confirm an email at their next sign-in
+- Forgot password: a code by email, or the recovery code
+- Quotations, with PDF, status and **Make invoice**
+- Reports: money owed by age, customer statement, sales register, sales by item, each with CSV and print
+- Send an invoice or a reminder by email with the PDF, or open it in WhatsApp
+- Lock a month after its return is filed
+- Activity: a list of every change that cannot be edited
+- Settings: change the email, see signed-in devices, sign out the others, delete the account
+
+Security
+
+- An uploaded backup must have exactly the structure of this app. Before, a file with hidden extra rules was accepted
+- Large uploads no longer fill the server's memory
+- Passwords that attackers try first are refused, and stored passwords are harder to guess from a stolen file
+- On macOS and Linux, data files can be read only by the user who runs the app
+- The browser rules no longer allow styles written inside a page
+
+Improved
+
+- An invoice with both taxed and exempt items for a buyer without a GSTIN is titled "Invoice-cum-bill of supply" (rule 46A)
+- Files sent to the browser are compressed, and screens load when they are first opened
+- `npm start` reads `.env`. Node.js 22.9 or newer is needed
+
+## 1.1.0
+
+- Sign up: several people can use one installation. Each account has its own private book
+- Sign in with username or email, and **Keep me signed in** for 30 days
+- Forgot password: choose a new one with a recovery code
+- After five wrong passwords a login is locked for exactly 10 minutes, with a countdown that clears by itself. Restarting the app no longer ends the lock
+- New design with a new logo, dashboard and settings, and animated screens, windows and menus
+- Quick search with Ctrl+K
+- Backups no longer contain the login
+- Data from 1.0.0 is moved to its own account at the first start
+
+## 1.0.0
+
+First release.
+
+- Business profile with GSTIN, logo, bank and UPI details
+- Customers with GSTIN format and checksum validation
+- Items with HSN or SAC code, unit and GST rate
+- Invoices with automatic CGST and SGST or IGST, line discounts, round-off, amount in words, and numbers in sequence for each financial year
+- Invoice PDF with three copies, print view and UPI QR code
+- Credit notes for all or part of an invoice
+- Payments, outstanding balances and overdue status
+- Monthly summary for GSTR-1 and GSTR-3B, with CSV and JSON export
+- Dashboard, search and filters
+- Login, backup and restore
+- Sample business with several months of invoices

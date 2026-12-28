@@ -1,0 +1,40 @@
+{
+  "name": "gst-invoicing",
+  "version": "1.2.0",
+  "description": "GST invoicing for a small Indian business, with a monthly summary for GSTR-1 and GSTR-3B",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "setup": "npm ci --ignore-scripts && npm run build",
+    "build": "vite build client",
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "dev:server": "node --watch --env-file-if-exists=.env server/index.js",
+    "dev:client": "vite client",
+    "test": "node --test \"tests/*.test.js\"",
+    "release": "node scripts/release.js",
+    "reset-password": "node --env-file-if-exists=.env scripts/reset-password.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "compression": "^1.8.2",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "nodemailer": "^11.1.0",
+    "pdfkit": "^0.21.0",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "lucide-react": "^1.96.0",
+    "motion": "^15.0.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "vite": "^8.4.6"
+  }
+}

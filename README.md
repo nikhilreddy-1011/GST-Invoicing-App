@@ -1,0 +1,174 @@
+# GST Invoicing
+
+A web app for a small Indian business. It makes quotations, GST invoices and credit notes, tracks payments, and prepares the monthly figures your CA needs for GSTR-1 and GSTR-3B. It runs on one computer or a small server, and all data stays there.
+
+## Install
+
+You need about 5 minutes and an internet connection for the first start.
+
+### With Docker (recommended)
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it.
+2. Unzip the release and open a terminal in the `gst-invoicing` folder, the one that contains `compose.yaml`.
+3. Run:
+
+   ```
+   docker compose up -d --build
+   ```
+
+4. Open <http://localhost:3000>.
+
+### Without Docker
+
+1. Install [Node.js](https://nodejs.org/) version 22.9 or newer.
+2. Unzip the release and open a terminal in the `gst-invoicing` folder.
+3. Run:
+
+   ```
+   npm run setup
+   npm start
+   ```
+
+4. Open <http://localhost:3000>. Keep the terminal open while you use the app. Press Ctrl+C to stop it.
+
+### First start
+
+Choose **Sign up**. Enter a username, your email and a password of at least 10 characters. Then pick one:
+
+- **A sample business**, to try the app with several months of invoices.
+- **An empty book**, for your own business.
+
+To change your mind later, sign up again with another username. Each account has its own private book: nobody sees the invoices of another account.
+
+The app now asks for a 6-digit code to confirm your email. Until you [set up email](#send-real-email), the app cannot send it. Instead, the code appears where the app runs:
+
+- With Docker: run `docker compose logs app` and look for `The code for`.
+- Without Docker: look in the terminal window.
+
+The account is created when you enter the code. The app then shows a **recovery code**. Save it. It lets you choose a new password if you cannot open your email.
+
+## Use
+
+1. **Settings**: enter your business details. Your GSTIN decides your state, and your state decides which tax applies. If you already issued invoices this financial year, set the first invoice number here.
+2. **Customers** and **Items**: add them once. Leave the GSTIN empty for customers who are not registered.
+3. **New invoice**: choose a customer, then type an item name to fill in its code, price and rate. The place of supply decides the tax: your own state gives CGST and SGST, any other state gives IGST.
+4. **Invoice page**: open the PDF, print, send it by WhatsApp or email, record a payment, or create a credit note.
+5. **Quotations**: send your prices first. When the customer agrees, **Make invoice** copies everything into a new invoice.
+6. **GST summary**: choose a month and download the CSV or JSON file for your CA. After the return is filed, **Lock month** keeps its figures from changing by mistake.
+7. **Reports**: who owes you money and for how long, a statement for one customer, the sales register, and sales by item. Each one can be printed or downloaded as CSV.
+8. **Settings, Backup**: download a backup every week and keep the file on another device.
+
+**Settings, Activity** lists every change with its time. **Settings, Login** shows the signed-in devices and can sign out the others.
+
+Press **Ctrl+K** anywhere to jump to a screen, an invoice or a customer.
+
+An invoice cannot be edited after it is created, because GST needs an unbroken series. To correct one:
+
+| Situation | What to do |
+|---|---|
+| Wrong, and not yet reported in a return | Cancel it, then use **Copy to new invoice** |
+| Goods returned, or already reported in a return | Create a credit note |
+
+### How amounts are rounded
+
+- Every amount is kept in whole paise.
+- Tax is worked out for each line and rounded to the nearest paisa. CGST and SGST are rounded separately, so they are always equal.
+- The invoice total is rounded to the nearest rupee, and the difference is shown as **Round off**. You can turn this off in Settings.
+
+### What it does not do
+
+- Upload to the GST portal, e-invoice IRN, e-way bills, inventory or purchases. Input tax credit is therefore not in the GSTR-3B figures.
+- E-invoicing is required above ₹5 crore turnover a year. A business of that size needs another product.
+- Debit notes, exports, SEZ sales, reverse charge, cess and the composition scheme.
+- The JSON file is for your CA or your own tools. It is not in the upload format of the GST portal.
+
+GST rates change. Ask your CA to confirm the rate and code of each item, and to check the summary before you file.
+
+## Configure
+
+All settings are optional. Copy `.env.example` to `.env`, change it, and start the app again (with Docker: `docker compose up -d`).
+
+| Name | Default | Meaning |
+|---|---|---|
+| `PORT` | `3000` | Port the app opens on |
+| `DATA_DIR` | `data` | Folder for the database (without Docker only) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | not set, port `587` | The mail server that sends codes and invoices |
+| `MAIL_FROM` | not set | The sender, for example `GST Invoicing <billing@example.com>`. Needed with `SMTP_HOST` |
+| `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | not set | Create the first account at first start instead of with **Sign up**. This email counts as confirmed |
+| `ALLOW_SIGN_UP` | `true` | Set to `false` to stop new accounts |
+| `LOAD_SAMPLE_DATA` | `false` | With `ADMIN_USERNAME`, also load the sample business |
+| `TRUST_PROXY` | `false` | Set to `true` behind an HTTPS proxy or on a hosting service |
+
+### Send real email
+
+With a mail server, the app sends the codes, and **Send** on an invoice can email the PDF. Your email provider lists its SMTP server and how to get a password for apps. For Gmail, for example, the host is `smtp.gmail.com`, and you need an app password instead of your normal one.
+
+```
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=billing@example.com
+SMTP_PASSWORD=your-app-password
+MAIL_FROM=GST Invoicing <billing@example.com>
+```
+
+Keep these lines in `.env` only. Never put the file on GitHub.
+
+### Use it from other computers
+
+The app listens only on your own computer. To share it, put it behind a proxy that adds HTTPS and set `TRUST_PROXY=true`. Do not open it to a network over plain HTTP, because passwords would travel unprotected.
+
+### Host it
+
+Any service that runs a Dockerfile works. Set `TRUST_PROXY=true` and the email settings. Without them nobody can sign up there, because the app does not show codes on a hosted server. Some free services block mail; then set `ADMIN_USERNAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` to have an account ready. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`. Without one, the service deletes all invoices at each restart; that is acceptable only for a demo with `LOAD_SAMPLE_DATA=true`.
+
+### Update
+
+Download a backup first. Then put the new release in place of the old files and run the install command again. Docker keeps the data in a volume. Without Docker, keep the `data` folder and stop the app before you update.
+
+From 1.1.0 or 1.0.0: accounts now need a confirmed email. The app asks for it at the next sign-in. Your invoices are not changed.
+
+From 1.0.0: your login and invoices are moved to an account with the same username and password. Then create a recovery code under **Settings, Login**.
+
+## Troubleshoot
+
+| Problem | Solution |
+|---|---|
+| `Port 3000 is already in use` or `port is already allocated` | Set `PORT` to another number, for example 3001, and open that address |
+| `Cannot connect to the Docker daemon` | Start Docker Desktop and wait until it is running |
+| "The screens are not built yet" | Run `npm run build` |
+| `npm run setup` fails | Check that `node -v` shows 22.9 or newer and that the internet connection works, then run it again. Use this command and not `npm install`, which can try to compile the database library |
+| "Too many wrong attempts" | After five wrong passwords the login is locked for 10 minutes. The message disappears by itself. **Forgot password?** works during the lock |
+| The code does not arrive | Look in the spam folder. If email is not set up, the code is in the terminal or in `docker compose logs app`. A code works for 10 minutes |
+| "This server cannot send email yet" | Fill in the [email settings](#send-real-email) |
+| "Your books are locked until …" | Unlock the month under **GST summary**, or use a later date |
+| Forgotten password | Choose **Forgot password?**, then a code by email or your recovery code |
+| Forgotten password, no email and no recovery code | On the computer that runs the app: `npm run reset-password -- USERNAME`, or with Docker `docker compose exec app node scripts/reset-password.js USERNAME`. It prints a temporary password |
+| "Something went wrong on the server" | Find the reference from the message in the log: `docker compose logs app`, or the terminal where the app runs |
+| Restored the wrong backup | The data from before each restore is in the `before-restore` folder inside `data/books/` and the number of your account. The last five copies are kept |
+
+To check that the app is alive, open <http://localhost:3000/api/health>. More detail is under **Settings, App status**.
+
+## Uninstall
+
+This deletes all invoices. Download a backup first. GST law asks a business to keep its records for 72 months after the annual return is due.
+
+To delete only one account, use **Settings, Login, Delete account**. To remove the app:
+
+- With Docker: run `docker compose down --volumes --rmi local`, then delete the folder.
+- Without Docker: stop the app and delete the folder.
+
+## Develop
+
+```
+npm run setup
+npm run dev:server     # the server, restarts on changes
+npm run dev:client     # the screens on http://localhost:5173
+npm test               # all tests
+npm run release        # tests, then release/gst-invoicing-<version>.zip
+```
+
+[docs/CODE-GUIDE.md](docs/CODE-GUIDE.md) explains how the code is organised and why.
+
+## Credits
+
+Built with AI assistance (Claude). Typefaces: Inter by Rasmus Andersson and Mukta by Ek Type, both under the SIL Open Font License. Icons: Lucide, under the ISC License.

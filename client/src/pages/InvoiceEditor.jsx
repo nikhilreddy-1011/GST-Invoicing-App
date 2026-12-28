@@ -1,0 +1,515 @@
+import { useMemo, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
+import { ArrowRight, Plus, Trash2, UserPlus } from 'lucide-react';
+import { api } from '../api.js';
+import { useAction, useLoad, useTitle } from '../hooks.js';
+import { useToast } from '../components/Toast.jsx';
+import { Dialog } from '../components/Dialog.jsx';
+import { Empty, Loaded, PageHeader } from '../components/display.jsx';
+import { FormError, ScaledInput, SelectField, StateField, TextField } from '../components/forms.jsx';
+import { CustomerForm } from './Customers.jsx';
+import { addDays } from '../../../shared/dates.js';
+import { stateName, stateTaxName, TAX_RATES, UNITS } from '../../../shared/gst.js';
+import { formatAmount, formatRate, formatRupees } from '../../../shared/money.js';
+import { calculateInvoice } from '../../../shared/tax.js';
+import { amountInWords } from '../../../shared/words.js';
+
+let nextKey = 1;
+const newLine = (values = {}) => ({
+  key: nextKey++,
+  itemId: null,
+  description: '',
+  hsnSac: '',
+  unit: 'NOS',
+  qtyMilli: 1000,
+  pricePaise: null,
+  discountType: 'percent',
+  discountValue: 0,
+  rateBp: 1800,
+  ...values,
+});
+
+/** What differs between the two documents that this editor makes. */
+const KINDS = {
+  invoice: {
+    name: 'Invoice',
+    path: '/invoices',
+    first: { key: 'invoiceDate', label: 'Invoice date' },
+    last: { key: 'dueDate', label: 'Due date' },
+    note: (business) =>
+      `The next number is ${business.nextInvoice.number}. An invoice cannot be edited after it is created, only cancelled or corrected with a credit note.`,
+  },
+  quotation: {
+    name: 'Quotation',
+    path: '/quotations',
+    first: { key: 'quotationDate', label: 'Quotation date' },
+    last: { key: 'validUntil', label: 'Valid until' },
+    note: () => 'A quotation is an offer. You can change it until you make an invoice from it.',
+  },
+};
+
+/** ?copy=ID starts from another invoice and ?quotation=ID turns a quotation into an invoice. */
+export function InvoiceEditorPage() {
+  const [params] = useSearchParams();
+  const quotationId = params.get('quotation');
+  const copyId = params.get('copy');
+  let source = null;
+  if (quotationId) source = `/quotations/${encodeURIComponent(quotationId)}`;
+  else if (copyId) source = `/invoices/${encodeURIComponent(copyId)}`;
+  return <EditorPage kind={KINDS.invoice} title="New invoice" source={source} quotationId={quotationId ? Number(quotationId) : null} />;
+}
+
+export function QuotationEditorPage() {
+  const { id } = useParams();
+  return (
+    <EditorPage
+      kind={KINDS.quotation}
+      title={id ? 'Edit quotation' : 'New quotation'}
+      source={id ? `/quotations/${encodeURIComponent(id)}` : null}
+      editing={Boolean(id)}
+    />
+  );
+}
+
+/** Loads everything the editor needs before it opens. */
+function EditorPage({ kind, title, source, editing = false, quotationId = null }) {
+  useTitle(title);
+  const business = useLoad('/business');
+  const customers = useLoad('/customers');
+  const items = useLoad('/items');
+  const original = useLoad(source);
+
+  const editor = (document) => (
+    <Loaded state={customers}>
+      {(customerList) => (
+        <Loaded state={items}>
+          {(itemList) => (
+            <Editor
+              kind={kind}
+              business={business.data.business}
+              today={business.data.today}
+              note={kind.note(business.data)}
+              customers={customerList}
+              reloadCustomers={customers.reload}
+              items={itemList}
+              original={document}
+              editing={editing}
+              quotationId={quotationId}
+            />
+          )}
+        </Loaded>
+      )}
+    </Loaded>
+  );
+
+  return (
+    <>
+      <PageHeader title={title} />
+      <Loaded state={business}>
+        {(data) => {
+          if (!data.business) return <BusinessMissing />;
+          return source ? <Loaded state={original}>{editor}</Loaded> : editor(null);
+        }}
+      </Loaded>
+    </>
+  );
+}
+
+function BusinessMissing() {
+  return (
+    <Empty title="Add your business details first">
+      <p>Your name, GSTIN and state appear on every invoice and decide which tax applies.</p>
+      <p>
+        <Link className="button primary" to="/settings">
+          Add business details
+        </Link>
+      </p>
+    </Empty>
+  );
+}
+
+function Editor({ kind, business, today, note, customers, reloadCustomers, items, original, editing, quotationId }) {
+  const { first, last } = kind;
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [addingCustomer, setAddingCustomer] = useState(false);
+  const [form, setForm] = useState(() => ({
+    // An archived customer is not in the list, so the user has to choose again.
+    customerId: customers.some((entry) => entry.id === original?.customerId) ? original.customerId : null,
+    [first.key]: editing ? original[first.key] : today,
+    [last.key]: editing ? original[last.key] : addDays(today, business.paymentDays),
+    placeOfSupply: original?.placeOfSupply ?? business.stateCode,
+    shipTo: original?.shipTo ?? '',
+    notes: original?.notes ?? '',
+    terms: original?.terms ?? business.terms,
+  }));
+  const [lines, setLines] = useState(() =>
+    original
+      ? original.lines.map(({ itemId, description, hsnSac, unit, qtyMilli, pricePaise, discountType, discountValue, rateBp }) =>
+          newLine({ itemId, description, hsnSac, unit, qtyMilli, pricePaise, discountType, discountValue, rateBp }),
+        )
+      : [newLine()],
+  );
+
+  const change = (values) => {
+    setForm((previous) => ({ ...previous, ...values }));
+    save.clearErrors(Object.keys(values));
+  };
+  const changeLine = (index, values) => {
+    setLines((previous) => previous.map((line, position) => (position === index ? { ...line, ...values } : line)));
+    save.clearErrors(Object.keys(values).map((name) => `lines.${index}.${name}`));
+  };
+  const removeLine = (index) => {
+    setLines((previous) => previous.filter((_, position) => position !== index));
+    // Errors are stored by position, and the positions have just moved.
+    save.reset();
+  };
+  const chooseCustomer = (customer) => change({ customerId: customer.id, placeOfSupply: customer.stateCode });
+
+  const isInterState = form.placeOfSupply !== business.stateCode;
+  const preview = useMemo(() => {
+    const complete = lines.map((line) => ({
+      ...line,
+      qtyMilli: line.qtyMilli ?? 0,
+      pricePaise: line.pricePaise ?? 0,
+      discountValue: line.discountValue ?? 0,
+    }));
+    return calculateInvoice(complete, { isInterState, roundToRupee: business.roundToRupee });
+  }, [lines, isInterState, business.roundToRupee]);
+
+  const save = useAction(async () => {
+    const input = { ...form, lines: lines.map(({ key: _key, ...line }) => line) };
+    if (quotationId) input.quotationId = quotationId;
+    const saved = editing ? await api.put(`${kind.path}/${original.id}`, input) : await api.post(kind.path, input);
+    toast(`${kind.name} ${saved.number} ${editing ? 'saved' : 'created'}.`);
+    navigate(`${kind.path}/${saved.id}`, { replace: true });
+  });
+  const fields = save.error?.fields ?? {};
+  const customer = customers.find((entry) => entry.id === form.customerId);
+  const stateTax = stateTaxName(form.placeOfSupply);
+
+  return (
+    <>
+      <form
+        noValidate
+        className="editor"
+        onSubmit={(event) => {
+          event.preventDefault();
+          save.run();
+        }}
+      >
+        <TaxRoute from={business.stateCode} to={form.placeOfSupply} />
+        <section className="form-grid card">
+          <div className="span-2 with-action">
+            <SelectField
+              label="Customer"
+              value={form.customerId ?? ''}
+              onChange={(value) => {
+                const chosen = customers.find((entry) => entry.id === Number(value));
+                if (chosen) chooseCustomer(chosen);
+                else change({ customerId: null });
+              }}
+              error={fields.customerId}
+              hint={customer && (customer.gstin ? `GSTIN ${customer.gstin}` : 'No GSTIN, so this is a B2C sale.')}
+            >
+              <option value="">Choose a customer</option>
+              {customers.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.name}
+                </option>
+              ))}
+            </SelectField>
+            <button type="button" className="button" onClick={() => setAddingCustomer(true)}>
+              <UserPlus aria-hidden="true" />
+              Add customer
+            </button>
+          </div>
+          <StateField
+            label="Place of supply"
+            className="span-2"
+            value={form.placeOfSupply}
+            onChange={(placeOfSupply) => change({ placeOfSupply })}
+            error={fields.placeOfSupply}
+            hint={isInterState ? 'A different state from yours, so IGST applies.' : `Same state as yours, so CGST and ${stateTax} apply.`}
+          />
+          <TextField
+            label={first.label}
+            type="date"
+            max={kind === KINDS.invoice ? today : undefined}
+            value={form[first.key]}
+            onChange={(value) => change({ [first.key]: value, [last.key]: value ? addDays(value, business.paymentDays) : form[last.key] })}
+            error={fields[first.key]}
+          />
+          <TextField
+            label={last.label}
+            type="date"
+            min={form[first.key]}
+            value={form[last.key]}
+            onChange={(value) => change({ [last.key]: value })}
+            error={fields[last.key]}
+          />
+          <TextField
+            label="Delivery address"
+            optional
+            className="span-2"
+            value={form.shipTo}
+            onChange={(shipTo) => change({ shipTo })}
+            error={fields.shipTo}
+            hint="Only if it differs from the customer's address."
+          />
+        </section>
+
+        <section className="card">
+          <h2>Items</h2>
+          <datalist id="item-names">
+            {items.map((item) => (
+              <option key={item.id} value={item.name} />
+            ))}
+          </datalist>
+          <div className="table-scroll">
+            <table className="ledger line-editor">
+              <thead>
+                <tr>
+                  <th className="col-item">Item</th>
+                  <th>HSN/SAC</th>
+                  <th>Quantity</th>
+                  <th>Unit</th>
+                  <th>Price ₹</th>
+                  <th>Discount</th>
+                  <th>GST</th>
+                  <th className="num">Taxable ₹</th>
+                  <th className="num">Tax ₹</th>
+                  <th>
+                    <span className="visually-hidden">Remove</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {lines.map((line, index) => (
+                  <LineRow
+                    key={line.key}
+                    line={line}
+                    index={index}
+                    items={items}
+                    amounts={preview.lines[index]}
+                    errorFor={(name) => fields[`lines.${index}.${name}`]}
+                    onChange={(values) => changeLine(index, values)}
+                    onRemove={lines.length > 1 ? () => removeLine(index) : null}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button type="button" className="button" onClick={() => setLines([...lines, newLine()])}>
+            <Plus aria-hidden="true" />
+            Add another item
+          </button>
+        </section>
+
+        <section className="editor-end">
+          <div className="card">
+            <TextField label="Notes" optional multiline rows={2} value={form.notes} onChange={(notes) => change({ notes })} error={fields.notes} />
+            <TextField label="Terms" optional multiline rows={3} value={form.terms} onChange={(terms) => change({ terms })} error={fields.terms} />
+          </div>
+          <div className="totals-box card" aria-live="polite">
+            <dl className="totals">
+              <TotalRow label="Amount" value={preview.gross} />
+              {preview.discount !== 0 && <TotalRow label="Discount" value={-preview.discount} />}
+              <TotalRow label="Taxable value" value={preview.taxable} />
+              {isInterState ? (
+                <TotalRow label="IGST" value={preview.igst} />
+              ) : (
+                <>
+                  <TotalRow label="CGST" value={preview.cgst} />
+                  <TotalRow label={stateTax} value={preview.sgst} />
+                </>
+              )}
+              {preview.roundOff !== 0 && <TotalRow label="Round off" value={preview.roundOff} />}
+              <div className="grand">
+                <dt>Total</dt>
+                <dd>{formatRupees(preview.total)}</dd>
+              </div>
+            </dl>
+            {preview.total > 0 && <p className="muted">{amountInWords(preview.total)}</p>}
+          </div>
+        </section>
+
+        <FormError error={save.error} />
+        <div className="form-actions">
+          <button type="submit" className="button primary" disabled={save.busy}>
+            {save.busy && <span className="spinner" aria-hidden="true" />}
+            {save.busy ? 'Saving…' : `${editing ? 'Save' : 'Create'} ${kind.name.toLowerCase()}`}
+          </button>
+          <Link className="button" to={editing ? `${kind.path}/${original.id}` : kind.path}>
+            Discard
+          </Link>
+          <p className="muted">{note}</p>
+        </div>
+      </form>
+
+      <AnimatePresence>
+        {addingCustomer && (
+          <Dialog title="Add customer" onClose={() => setAddingCustomer(false)}>
+            <CustomerForm
+              onClose={() => setAddingCustomer(false)}
+              onSaved={async (saved) => {
+                await reloadCustomers();
+                chooseCustomer(saved);
+                setAddingCustomer(false);
+              }}
+            />
+          </Dialog>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
+
+/** Shows where the goods go and which tax that means. It changes as soon as the state does. */
+function TaxRoute({ from, to }) {
+  const isInterState = from !== to;
+  const taxes = isInterState ? ['IGST'] : ['CGST', stateTaxName(to)];
+  return (
+    <div className="tax-route">
+      <span>{stateName(from)}</span>
+      <motion.span key={to} className="route-arrow" initial={{ x: -14, opacity: 0 }} animate={{ x: 0, opacity: 1 }}>
+        <ArrowRight aria-label="to" />
+      </motion.span>
+      <motion.span key={`to-${to}`} initial={{ y: 10, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
+        {stateName(to)}
+      </motion.span>
+      <span className="route-taxes">
+        <AnimatePresence initial={false}>
+          {taxes.map((tax) => (
+            <motion.strong key={tax} layout initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }}>
+              {tax}
+            </motion.strong>
+          ))}
+        </AnimatePresence>
+      </span>
+    </div>
+  );
+}
+
+function LineRow({ line, index, items, amounts, errorFor, onChange, onRemove }) {
+  const position = `item ${index + 1}`;
+  const errors = ['description', 'hsnSac', 'qtyMilli', 'unit', 'pricePaise', 'discountValue', 'rateBp'].map(errorFor).filter(Boolean);
+  const errorId = `line-${line.key}-errors`;
+  const control = (name, label) => ({
+    'aria-label': `${label}, ${position}`,
+    'aria-invalid': errorFor(name) ? true : undefined,
+    'aria-describedby': errorFor(name) ? errorId : undefined,
+  });
+
+  const changeDescription = (description) => {
+    const item = items.find((entry) => entry.name === description);
+    if (!item) {
+      onChange({ description, itemId: null });
+      return;
+    }
+    onChange({ description, itemId: item.id, hsnSac: item.hsnSac, unit: item.unit, pricePaise: item.pricePaise, rateBp: item.rateBp });
+  };
+
+  return (
+    <>
+      <tr className={errors.length ? 'row-with-error' : undefined}>
+        <td>
+          <input
+            list="item-names"
+            placeholder="Type to find an item"
+            value={line.description}
+            onChange={(event) => changeDescription(event.target.value)}
+            {...control('description', 'Description')}
+          />
+        </td>
+        <td>
+          <input
+            className="w-code"
+            inputMode="numeric"
+            value={line.hsnSac}
+            onChange={(event) => onChange({ hsnSac: event.target.value })}
+            {...control('hsnSac', 'HSN or SAC')}
+          />
+        </td>
+        <td>
+          <ScaledInput
+            className="w-number"
+            places={3}
+            value={line.qtyMilli}
+            onChange={(qtyMilli) => onChange({ qtyMilli })}
+            {...control('qtyMilli', 'Quantity')}
+          />
+        </td>
+        <td>
+          <select value={line.unit} onChange={(event) => onChange({ unit: event.target.value })} {...control('unit', 'Unit')}>
+            {UNITS.map((unit) => (
+              <option key={unit.code} value={unit.code} title={unit.name}>
+                {unit.code}
+              </option>
+            ))}
+          </select>
+        </td>
+        <td>
+          <ScaledInput
+            className="w-amount"
+            places={2}
+            value={line.pricePaise}
+            onChange={(pricePaise) => onChange({ pricePaise })}
+            {...control('pricePaise', 'Price')}
+          />
+        </td>
+        <td>
+          <div className="joined">
+            {/* Percent is stored with two decimals and rupees as paise, so both use two places. */}
+            <ScaledInput
+              className="w-number"
+              places={2}
+              value={line.discountValue}
+              onChange={(discountValue) => onChange({ discountValue: discountValue ?? 0 })}
+              {...control('discountValue', 'Discount')}
+            />
+            <select value={line.discountType} onChange={(event) => onChange({ discountType: event.target.value })} aria-label={`Discount type, ${position}`}>
+              <option value="percent">%</option>
+              <option value="amount">₹</option>
+            </select>
+          </div>
+        </td>
+        <td>
+          <select value={line.rateBp} onChange={(event) => onChange({ rateBp: Number(event.target.value) })} {...control('rateBp', 'GST rate')}>
+            {TAX_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {formatRate(rate)}
+              </option>
+            ))}
+          </select>
+        </td>
+        <td className="num money">{formatAmount(amounts.taxable)}</td>
+        <td className="num money">{formatAmount(amounts.cgst + amounts.sgst + amounts.igst)}</td>
+        <td>
+          {onRemove && (
+            <button type="button" className="icon-button remove" aria-label={`Remove ${position}`} title="Remove" onClick={onRemove}>
+              <Trash2 />
+            </button>
+          )}
+        </td>
+      </tr>
+      {errors.length > 0 && (
+        <tr className="row-error">
+          <td colSpan={10} id={errorId}>
+            {errors.join(' ')}
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+function TotalRow({ label, value }) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>{formatAmount(value)}</dd>
+    </div>
+  );
+}

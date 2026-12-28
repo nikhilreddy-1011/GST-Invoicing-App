@@ -1,0 +1,55 @@
+import { Accounts } from './accounts.js';
+import { createApp } from './app.js';
+import { loadConfig, VERSION } from './config.js';
+import { logger } from './logger.js';
+import { Mailer } from './mailer.js';
+import { hashPassword } from './passwords.js';
+import { loadSampleData } from './services/sample.js';
+import { parse, signUpSchema } from './validation.js';
+import { todayInIndia } from '../shared/dates.js';
+
+/** For a hosted copy: the owner's account is ready before anyone opens the site. */
+async function createAccountFromEnvironment(accounts, config) {
+  if (!config.admin || accounts.any()) return;
+  const input = parse(signUpSchema, { ...config.admin, loadSample: config.loadSampleData });
+  const { userId } = accounts.create({ ...input, passwordHash: await hashPassword(input.password) });
+  if (input.loadSample) loadSampleData(accounts.book(userId).db, todayInIndia());
+  logger.info('Account created from ADMIN_USERNAME', { sampleData: input.loadSample });
+}
+
+async function main() {
+  const config = loadConfig();
+  // New files can be read only by the user who runs the app.
+  process.umask(0o077);
+  const accounts = new Accounts(config.dataDir);
+  const mailer = new Mailer(config.mail, { logger });
+  await createAccountFromEnvironment(accounts, config);
+
+  const app = createApp({ accounts, mailer, logger, trustProxy: config.trustProxy, allowSignUp: config.allowSignUp });
+  const server = app.listen(config.port, (error) => {
+    if (error) {
+      const reason = error.code === 'EADDRINUSE' ? `Port ${config.port} is already in use. Set PORT to another number.` : error.message;
+      logger.error('The app could not start', { error: reason });
+      process.exit(1);
+    }
+    logger.info(`GST Invoicing ${VERSION} is running at http://localhost:${server.address().port}`, { dataDir: config.dataDir });
+    if (!mailer.usable) logger.warn('Set SMTP_HOST and MAIL_FROM. Until then nobody can sign up, because the app cannot confirm email addresses');
+    else if (!mailer.sends) logger.warn('Email is not set up. Confirmation codes appear here in the terminal');
+  });
+
+  const stop = (signal) => {
+    logger.info('Stopping', { signal });
+    server.close(() => {
+      accounts.close();
+      process.exit(0);
+    });
+    server.closeIdleConnections();
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
+main().catch((error) => {
+  logger.error('The app could not start', { error: error.message });
+  process.exit(1);
+});

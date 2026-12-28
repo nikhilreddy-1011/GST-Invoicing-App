@@ -1,0 +1,145 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createApp } from '../server/app.js';
+import { silentLogger } from '../server/logger.js';
+import { Mailer } from '../server/mailer.js';
+import { Accounts } from '../server/accounts.js';
+import { Store } from '../server/store.js';
+
+export const TODAY = '2026-12-25';
+export const OWNER = { username: 'owner', email: 'owner@example.com', password: 'correct horse battery' };
+export const LOGIN = { login: OWNER.username, password: OWNER.password };
+
+export const BUSINESS = {
+  name: 'Test Traders',
+  gstin: '27AAPFU0939F1ZV',
+  address: '1 Main Road',
+  city: 'Pune',
+  pincode: '411001',
+  phone: '',
+  email: '',
+  bankName: '',
+  bankAccountName: '',
+  bankAccount: '',
+  bankIfsc: '',
+  upiId: '',
+  invoicePrefix: 'INV',
+  creditNotePrefix: 'CRN',
+  quotationPrefix: 'QTN',
+  hsnDigits: 4,
+  roundToRupee: true,
+  paymentDays: 15,
+  terms: '',
+};
+
+export const line = (values = {}) => ({
+  itemId: null,
+  description: 'Paper',
+  hsnSac: '4802',
+  unit: 'NOS',
+  qtyMilli: 1000,
+  pricePaise: 10000,
+  discountType: 'percent',
+  discountValue: 0,
+  rateBp: 1800,
+  ...values,
+});
+
+export function temporaryStore() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
+  const store = new Store(dir);
+  return {
+    store,
+    cleanUp() {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Start the real app on a free port with its own empty data folder. */
+export async function startApp({ today = TODAY, ...options } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
+  const clock = { today, now: () => Date.now() };
+  const accounts = new Accounts(dir, { now: () => clock.now() });
+  const mails = [];
+  const transport = { sendMail: async (message) => mails.push(message) };
+  const mailer = new Mailer({ from: 'app@example.com', hosted: false }, { logger: silentLogger, transport });
+  const app = createApp({ accounts, mailer, logger: silentLogger, clock: () => clock.today, now: () => clock.now(), ...options });
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  const base = `http://localhost:${server.address().port}`;
+  let cookie = '';
+
+  const send = async (method, url, body, headers = {}) => {
+    const isFile = Buffer.isBuffer(body);
+    const response = await fetch(base + url, {
+      method,
+      headers: {
+        ...(cookie && { Cookie: cookie }),
+        ...(body !== undefined && { 'Content-Type': isFile ? 'application/octet-stream' : 'application/json' }),
+        ...headers,
+      },
+      body: body === undefined || isFile ? body : JSON.stringify(body),
+    });
+    const setCookie = response.headers.get('set-cookie');
+    if (setCookie) [cookie] = setCookie.split(';');
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const isJson = response.headers.get('content-type')?.includes('application/json');
+    return { status: response.status, headers: response.headers, bytes, body: isJson ? JSON.parse(bytes.toString()) : null };
+  };
+
+  const lastCode = () => /^\d{6}$/m.exec(mails.at(-1).text)[0];
+
+  return {
+    accounts,
+    clock,
+    mails,
+    lastCode,
+    /** Sign up and type in the code from the email. */
+    async signUp(person) {
+      const started = await send('POST', '/api/sign-up', person);
+      if (started.status !== 202) throw new Error(started.body.message);
+      return send('POST', '/api/sign-up/confirm', { challenge: started.body.challenge, code: lastCode() });
+    },
+    send,
+    signOutLocally: () => {
+      cookie = '';
+    },
+    async stop() {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+      accounts.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** An app that is signed in, with a business in Maharashtra and three customers. */
+export async function startReadyApp(business = {}) {
+  const app = await startApp();
+  await app.signUp(OWNER);
+  const saved = await app.send('PUT', '/api/business', { ...BUSINESS, ...business });
+  if (saved.status !== 200) throw new Error(saved.body.message);
+  const add = async (customer) => {
+    const response = await app.send('POST', '/api/customers', customer);
+    if (response.status !== 201) throw new Error(response.body.message);
+    return response.body;
+  };
+  const { gstinCheckCharacter } = await import('../shared/gst.js');
+  const gstin = (start) => start + gstinCheckCharacter(start);
+  const local = await add({ name: 'Local Ltd', gstin: gstin('27ZZLOC0001A1Z'), stateCode: '27', address: 'Pune' });
+  const distant = await add({ name: 'Karnataka Ltd', gstin: gstin('29ZZKAR0001A1Z'), stateCode: '29', address: 'Bengaluru' });
+  const consumer = await add({ name: 'Kerala Person', stateCode: '32', address: 'Kochi' });
+
+  const invoice = (customer, lines, date = TODAY) =>
+    app.send('POST', '/api/invoices', {
+      customerId: customer.id,
+      invoiceDate: date,
+      dueDate: date,
+      placeOfSupply: customer.stateCode,
+      lines,
+    });
+  return { ...app, local, distant, consumer, invoice };
+}

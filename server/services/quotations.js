@@ -1,0 +1,165 @@
+import { conflict, invalidField, notFound } from '../errors.js';
+import { formatRupees } from '../../shared/money.js';
+import { calculateInvoice } from '../../shared/tax.js';
+import { record } from './activity.js';
+import { requireBusiness } from './business.js';
+import { getCustomer } from './customers.js';
+import { checkLines, customerSnapshot, supplierSnapshot, toLine } from './documentParts.js';
+import { takeNextNumber } from './numbering.js';
+import { Filter, likePattern, PAGE_SIZE } from './search.js';
+
+/** An open quotation is shown as expired after its last day. Needs quotations as q and @today. */
+const STATE = "CASE WHEN q.status = 'open' AND q.valid_until < @today THEN 'expired' ELSE q.status END";
+
+const toSummary = (row) => ({
+  id: row.id,
+  number: row.number,
+  quotationDate: row.quotation_date,
+  validUntil: row.valid_until,
+  customerId: row.customer_id,
+  customerName: row.customer_name,
+  total: row.total,
+  state: row.state,
+  invoiceId: row.invoice_id,
+  invoiceNumber: row.invoice_number,
+});
+
+const FROM = 'FROM quotations q LEFT JOIN invoices i ON i.id = q.invoice_id';
+
+export function listQuotations(db, filters, today) {
+  const filter = new Filter();
+  if (filters.q) filter.add("(q.number LIKE @q ESCAPE '\\' OR q.customer_name LIKE @q ESCAPE '\\')", { q: likePattern(filters.q) });
+  if (filters.status) filter.add(`${STATE} = @status`, { status: filters.status });
+  if (filters.from) filter.add('q.quotation_date >= @from', { from: filters.from });
+  if (filters.to) filter.add('q.quotation_date <= @to', { to: filters.to });
+  const params = { ...filter.params, today };
+  const totals = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(q.total), 0) AS total ${FROM} ${filter.where}`).get(params);
+  const rows = db
+    .prepare(
+      `SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} ${filter.where}
+       ORDER BY q.quotation_date DESC, q.id DESC LIMIT @limit OFFSET @offset`,
+    )
+    .all({ ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE });
+  return { rows: rows.map(toSummary), ...totals, page: filters.page, pages: Math.max(1, Math.ceil(totals.count / PAGE_SIZE)) };
+}
+
+export function getQuotation(db, id, today) {
+  const row = db.prepare(`SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} WHERE q.id = @id`).get({ id, today });
+  if (!row) throw notFound('This quotation');
+  return {
+    ...toSummary(row),
+    supplier: JSON.parse(row.supplier_json),
+    customer: JSON.parse(row.customer_json),
+    placeOfSupply: row.place_of_supply,
+    isInterState: Boolean(row.is_inter_state),
+    shipTo: row.ship_to,
+    notes: row.notes,
+    terms: row.terms,
+    gross: row.gross,
+    discount: row.discount,
+    taxable: row.taxable,
+    cgst: row.cgst,
+    sgst: row.sgst,
+    igst: row.igst,
+    roundOff: row.round_off,
+    lines: db.prepare('SELECT * FROM quotation_lines WHERE quotation_id = ? ORDER BY position').all(id).map(toLine),
+  };
+}
+
+/** Check the input and work out every column that a new and a changed quotation share. */
+function prepare(db, input) {
+  const business = requireBusiness(db);
+  const customer = getCustomer(db, input.customerId);
+  if (customer.archived) throw invalidField('customerId', 'This customer is archived. Restore it or choose another.');
+  if (input.validUntil < input.quotationDate) throw invalidField('validUntil', 'This day cannot be before the quotation date.');
+  const isInterState = business.stateCode !== input.placeOfSupply;
+  const { lines, ...amounts } = calculateInvoice(input.lines, { isInterState, roundToRupee: business.roundToRupee });
+  checkLines(lines, business.hsnDigits);
+  return {
+    business,
+    lines,
+    columns: {
+      ...amounts,
+      quotationDate: input.quotationDate,
+      validUntil: input.validUntil,
+      customerId: customer.id,
+      supplierJson: supplierSnapshot(business),
+      customerJson: customerSnapshot(customer),
+      customerName: customer.name,
+      placeOfSupply: input.placeOfSupply,
+      isInterState: Number(isInterState),
+      shipTo: input.shipTo,
+      notes: input.notes,
+      terms: input.terms,
+    },
+  };
+}
+
+function saveLines(db, quotationId, lines) {
+  db.prepare('DELETE FROM quotation_lines WHERE quotation_id = ?').run(quotationId);
+  const insert = db.prepare(
+    `INSERT INTO quotation_lines (
+       quotation_id, position, item_id, description, hsn_sac, unit, qty_milli, price_paise, discount_type,
+       discount_value, rate_bp, gross, discount, taxable, cgst, sgst, igst, total
+     ) VALUES (
+       @quotationId, @position, @itemId, @description, @hsnSac, @unit, @qtyMilli, @pricePaise, @discountType,
+       @discountValue, @rateBp, @gross, @discount, @taxable, @cgst, @sgst, @igst, @total
+     )`,
+  );
+  lines.forEach((line, index) => insert.run({ ...line, quotationId, position: index + 1 }));
+}
+
+export function createQuotation(db, input, today) {
+  const { business, lines, columns } = prepare(db, input);
+  return db.transaction(() => {
+    const numbering = takeNextNumber(db, 'quotation', business.quotationPrefix, input.quotationDate);
+    const { lastInsertRowid: id } = db
+      .prepare(
+        `INSERT INTO quotations (
+           number, fy, seq, quotation_date, valid_until, customer_id, supplier_json, customer_json, customer_name, place_of_supply,
+           is_inter_state, ship_to, notes, terms, gross, discount, taxable, cgst, sgst, igst, round_off, total
+         ) VALUES (
+           @number, @fy, @seq, @quotationDate, @validUntil, @customerId, @supplierJson, @customerJson, @customerName, @placeOfSupply,
+           @isInterState, @shipTo, @notes, @terms, @gross, @discount, @taxable, @cgst, @sgst, @igst, @roundOff, @total
+         )`,
+      )
+      .run({ ...columns, ...numbering });
+    saveLines(db, id, lines);
+    record(db, 'Quotation created', numbering.number, `${columns.customerName}, ${formatRupees(columns.total)}`);
+    return getQuotation(db, id, today);
+  })();
+}
+
+export function updateQuotation(db, id, input, today) {
+  const before = getQuotation(db, id, today);
+  if (before.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
+  const { lines, columns } = prepare(db, input);
+  return db.transaction(() => {
+    db.prepare(
+      `UPDATE quotations SET quotation_date = @quotationDate, valid_until = @validUntil, customer_id = @customerId,
+         supplier_json = @supplierJson, customer_json = @customerJson, customer_name = @customerName, place_of_supply = @placeOfSupply,
+         is_inter_state = @isInterState, ship_to = @shipTo, notes = @notes, terms = @terms, gross = @gross, discount = @discount,
+         taxable = @taxable, cgst = @cgst, sgst = @sgst, igst = @igst, round_off = @roundOff, total = @total, status = 'open'
+       WHERE id = @id`,
+    ).run({ ...columns, id });
+    saveLines(db, id, lines);
+    record(db, 'Quotation changed', before.number, `Total: ${formatRupees(before.total)} → ${formatRupees(columns.total)}`);
+    return getQuotation(db, id, today);
+  })();
+}
+
+export function setQuotationStatus(db, id, status, today) {
+  const quotation = getQuotation(db, id, today);
+  if (quotation.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
+  return db.transaction(() => {
+    db.prepare('UPDATE quotations SET status = ? WHERE id = ?').run(status, id);
+    record(db, `Quotation ${status === 'open' ? 'reopened' : status}`, quotation.number);
+    return getQuotation(db, id, today);
+  })();
+}
+
+/** Link a quotation to the invoice made from it. Runs inside the transaction that creates the invoice. */
+export function markInvoiced(db, id, invoiceId) {
+  const linked = db.prepare("UPDATE quotations SET status = 'invoiced', invoice_id = ? WHERE id = ? AND status <> 'invoiced'").run(invoiceId, id);
+  if (linked.changes === 0) throw conflict('This quotation is already an invoice.');
+}
