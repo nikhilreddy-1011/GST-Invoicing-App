@@ -14,10 +14,12 @@ export function describeChanges(before, after, fields) {
 }
 
 export async function listActivity(db, page) {
-  const { count } = await db.get('SELECT COUNT(*) AS count FROM activity');
-  return {
-    rows: await db.all('SELECT id, at, action, subject, detail FROM activity ORDER BY id DESC LIMIT ? OFFSET ?', [PAGE_SIZE, (page - 1) * PAGE_SIZE]),
-    page,
-    pages: Math.max(1, Math.ceil(count / PAGE_SIZE)),
-  };
+  return await db.read(async (tx) => {
+    const { count } = await tx.get('SELECT COUNT(*) AS count FROM activity');
+    return {
+      rows: await tx.all('SELECT id, at, action, subject, detail FROM activity ORDER BY id DESC LIMIT ? OFFSET ?', [PAGE_SIZE, (page - 1) * PAGE_SIZE]),
+      page,
+      pages: Math.max(1, Math.ceil(count / PAGE_SIZE)),
+    };
+  });
 }

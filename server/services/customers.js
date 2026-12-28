@@ -63,8 +63,8 @@ async function checkGstinIsFree(db, gstin, ownId) {
 }
 
 export async function createCustomer(db, input) {
-  await checkGstinIsFree(db, input.gstin, 0);
   return await db.transaction(async (tx) => {
+    await checkGstinIsFree(tx, input.gstin, 0);
     const { lastInsertRowid } = await tx.run(
       `INSERT INTO customers (name, gstin, state_code, address, city, pincode, phone, email)
          VALUES (@name, @gstin, @stateCode, @address, @city, @pincode, @phone, @email)`,
@@ -76,34 +76,34 @@ export async function createCustomer(db, input) {
 }
 
 export async function updateCustomer(db, id, input) {
-  const before = await getCustomer(db, id);
-  await checkGstinIsFree(db, input.gstin, id);
-  const changes = describeChanges(before, input, LOGGED_FIELDS);
-  if (!changes) return before;
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
+    const before = await getCustomer(tx, id);
+    await checkGstinIsFree(tx, input.gstin, id);
+    const changes = describeChanges(before, input, LOGGED_FIELDS);
+    if (!changes) return before;
     await tx.run(
       `UPDATE customers SET name = @name, gstin = @gstin, state_code = @stateCode, address = @address,
        city = @city, pincode = @pincode, phone = @phone, email = @email WHERE id = @id`,
       { ...input, id },
     );
     await record(tx, 'Customer changed', input.name, changes);
+    return await getCustomer(tx, id);
   });
-  return await getCustomer(db, id);
 }
 
 export async function setCustomerArchived(db, id, archived) {
-  const { name } = await getCustomer(db, id);
-  if (archived) {
-    const { due } = await db.get(
-      `SELECT COALESCE(SUM(ABS(b.balance)), 0) AS due
+  return await db.transaction(async (tx) => {
+    const { name } = await getCustomer(tx, id);
+    if (archived) {
+      const { due } = await tx.get(
+        `SELECT COALESCE(SUM(ABS(b.balance)), 0) AS due
          FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id WHERE i.customer_id = ?`,
-      [id],
-    );
-    if (due > 0) throw conflict('This customer has unsettled invoices, so it cannot be archived yet.');
-  }
-  await db.transaction(async (tx) => {
+        [id],
+      );
+      if (due > 0) throw conflict('This customer has unsettled invoices, so it cannot be archived yet.');
+    }
     await tx.run('UPDATE customers SET archived = ? WHERE id = ?', [Number(archived), id]);
     await record(tx, archived ? 'Customer archived' : 'Customer restored', name);
+    return await getCustomer(tx, id);
   });
-  return await getCustomer(db, id);
 }

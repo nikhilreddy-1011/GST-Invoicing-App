@@ -64,8 +64,8 @@ export async function requireBusiness(db) {
 }
 
 export async function saveBusiness(db, input) {
-  const before = await getBusiness(db);
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
+    const before = await getBusiness(tx);
     await tx.run(
       `INSERT INTO business (
        id, name, gstin, state_code, address, city, pincode, phone, email, bank_name, bank_account_name,
@@ -89,8 +89,8 @@ export async function saveBusiness(db, input) {
       const changes = describeChanges(before, input, LOGGED_FIELDS);
       if (changes) await record(tx, 'Business details changed', input.name, changes);
     }
+    return await getBusiness(tx);
   });
-  return await getBusiness(db);
 }
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);

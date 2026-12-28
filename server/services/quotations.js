@@ -27,42 +27,46 @@ const toSummary = (row) => ({
 const FROM = 'FROM quotations q LEFT JOIN invoices i ON i.id = q.invoice_id';
 
 export async function listQuotations(db, filters, today) {
-  const filter = new Filter();
-  if (filters.q) filter.add("(q.number LIKE @q ESCAPE '\\' OR q.customer_name LIKE @q ESCAPE '\\')", { q: likePattern(filters.q) });
-  if (filters.status) filter.add(`${STATE} = @status`, { status: filters.status });
-  if (filters.from) filter.add('q.quotation_date >= @from', { from: filters.from });
-  if (filters.to) filter.add('q.quotation_date <= @to', { to: filters.to });
-  const params = { ...filter.params, today };
-  const totals = await db.get(`SELECT COUNT(*) AS count, COALESCE(SUM(q.total), 0) AS total ${FROM} ${filter.where}`, params);
-  const rows = await db.all(
-    `SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} ${filter.where}
+  return await db.read(async (tx) => {
+    const filter = new Filter();
+    if (filters.q) filter.add("(q.number LIKE @q ESCAPE '\\' OR q.customer_name LIKE @q ESCAPE '\\')", { q: likePattern(filters.q) });
+    if (filters.status) filter.add(`${STATE} = @status`, { status: filters.status });
+    if (filters.from) filter.add('q.quotation_date >= @from', { from: filters.from });
+    if (filters.to) filter.add('q.quotation_date <= @to', { to: filters.to });
+    const params = { ...filter.params, today };
+    const totals = await tx.get(`SELECT COUNT(*) AS count, COALESCE(SUM(q.total), 0) AS total ${FROM} ${filter.where}`, params);
+    const rows = await tx.all(
+      `SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} ${filter.where}
        ORDER BY q.quotation_date DESC, q.id DESC LIMIT @limit OFFSET @offset`,
-    { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
-  );
-  return { rows: rows.map(toSummary), ...totals, page: filters.page, pages: Math.max(1, Math.ceil(totals.count / PAGE_SIZE)) };
+      { ...params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
+    );
+    return { rows: rows.map(toSummary), ...totals, page: filters.page, pages: Math.max(1, Math.ceil(totals.count / PAGE_SIZE)) };
+  });
 }
 
 export async function getQuotation(db, id, today) {
-  const row = await db.get(`SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} WHERE q.id = @id`, { id, today });
-  if (!row) throw notFound('This quotation');
-  return {
-    ...toSummary(row),
-    supplier: JSON.parse(row.supplier_json),
-    customer: JSON.parse(row.customer_json),
-    placeOfSupply: row.place_of_supply,
-    isInterState: Boolean(row.is_inter_state),
-    shipTo: row.ship_to,
-    notes: row.notes,
-    terms: row.terms,
-    gross: row.gross,
-    discount: row.discount,
-    taxable: row.taxable,
-    cgst: row.cgst,
-    sgst: row.sgst,
-    igst: row.igst,
-    roundOff: row.round_off,
-    lines: (await db.all('SELECT * FROM quotation_lines WHERE quotation_id = ? ORDER BY position', [id])).map(toLine),
-  };
+  return await db.read(async (tx) => {
+    const row = await tx.get(`SELECT q.*, i.number AS invoice_number, ${STATE} AS state ${FROM} WHERE q.id = @id`, { id, today });
+    if (!row) throw notFound('This quotation');
+    return {
+      ...toSummary(row),
+      supplier: JSON.parse(row.supplier_json),
+      customer: JSON.parse(row.customer_json),
+      placeOfSupply: row.place_of_supply,
+      isInterState: Boolean(row.is_inter_state),
+      shipTo: row.ship_to,
+      notes: row.notes,
+      terms: row.terms,
+      gross: row.gross,
+      discount: row.discount,
+      taxable: row.taxable,
+      cgst: row.cgst,
+      sgst: row.sgst,
+      igst: row.igst,
+      roundOff: row.round_off,
+      lines: (await tx.all('SELECT * FROM quotation_lines WHERE quotation_id = ? ORDER BY position', [id])).map(toLine),
+    };
+  });
 }
 
 /** Check the input and work out every column that a new and a changed quotation share. */
@@ -107,8 +111,8 @@ async function saveLines(db, quotationId, lines) {
 }
 
 export async function createQuotation(db, input, today) {
-  const { business, lines, columns } = await prepare(db, input);
   return await db.transaction(async (tx) => {
+    const { business, lines, columns } = await prepare(tx, input);
     const numbering = await takeNextNumber(tx, 'quotation', business.quotationPrefix, input.quotationDate);
     const { lastInsertRowid: id } = await tx.run(
       `INSERT INTO quotations (
@@ -127,10 +131,10 @@ export async function createQuotation(db, input, today) {
 }
 
 export async function updateQuotation(db, id, input, today) {
-  const before = await getQuotation(db, id, today);
-  if (before.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
-  const { lines, columns } = await prepare(db, input);
   return await db.transaction(async (tx) => {
+    const before = await getQuotation(tx, id, today);
+    if (before.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
+    const { lines, columns } = await prepare(tx, input);
     await tx.run(
       `UPDATE quotations SET quotation_date = @quotationDate, valid_until = @validUntil, customer_id = @customerId,
          supplier_json = @supplierJson, customer_json = @customerJson, customer_name = @customerName, place_of_supply = @placeOfSupply,
@@ -146,9 +150,9 @@ export async function updateQuotation(db, id, input, today) {
 }
 
 export async function setQuotationStatus(db, id, status, today) {
-  const quotation = await getQuotation(db, id, today);
-  if (quotation.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
   return await db.transaction(async (tx) => {
+    const quotation = await getQuotation(tx, id, today);
+    if (quotation.state === 'invoiced') throw conflict('This quotation is already an invoice, so it cannot be changed.');
     await tx.run('UPDATE quotations SET status = ? WHERE id = ?', [status, id]);
     await record(tx, `Quotation ${status === 'open' ? 'reopened' : status}`, quotation.number);
     return await getQuotation(tx, id, today);

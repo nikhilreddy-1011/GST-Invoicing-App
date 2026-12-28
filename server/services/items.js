@@ -49,25 +49,25 @@ export async function createItem(db, input) {
 }
 
 export async function updateItem(db, id, input) {
-  const before = await getItem(db, id);
-  const changes = describeChanges(before, input, LOGGED_FIELDS);
-  if (!changes) return before;
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
+    const before = await getItem(tx, id);
+    const changes = describeChanges(before, input, LOGGED_FIELDS);
+    if (!changes) return before;
     await tx.run(
       `UPDATE items SET name = @name, kind = @kind, hsn_sac = @hsnSac, unit = @unit,
        price_paise = @pricePaise, rate_bp = @rateBp WHERE id = @id`,
       { ...input, id },
     );
     await record(tx, 'Item changed', input.name, changes);
+    return await getItem(tx, id);
   });
-  return await getItem(db, id);
 }
 
 export async function setItemArchived(db, id, archived) {
-  const { name } = await getItem(db, id);
-  await db.transaction(async (tx) => {
+  return await db.transaction(async (tx) => {
+    const { name } = await getItem(tx, id);
     await tx.run('UPDATE items SET archived = ? WHERE id = ?', [Number(archived), id]);
     await record(tx, archived ? 'Item archived' : 'Item restored', name);
+    return await getItem(tx, id);
   });
-  return await getItem(db, id);
 }

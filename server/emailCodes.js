@@ -75,15 +75,29 @@ export class EmailCodes {
     if (fixed && !isDevelopment) throw new AppError(410, 'This request has expired. Start again.');
     const wait = Math.ceil((row.sent_at + RESEND_AFTER_SECONDS * 1000 - this.now()) / 1000);
     if (wait > 0) throw new AppError(429, `Wait ${wait} seconds before you ask for a new code.`);
-    if (!fixed) await beforeSending(row.email, row.purpose);
+    // Claim this resend first, so that of two requests at the same moment only one sends.
+    const claimedAt = this.now();
+    const claim = await this.db.run('UPDATE email_codes SET sent_at = ? WHERE id = ? AND sent_at = ?', [claimedAt, id, row.sent_at]);
+    if (claim.changes !== 1) throw new AppError(429, `Wait ${RESEND_AFTER_SECONDS} seconds before you ask for a new code.`);
+    if (!fixed) {
+      try {
+        await beforeSending(row.email, row.purpose);
+      } catch (error) {
+        // Nothing was sent, so give the waiting time back.
+        await this.db.run('UPDATE email_codes SET sent_at = ? WHERE id = ? AND sent_at = ?', [row.sent_at, id, claimedAt]);
+        throw error;
+      }
+    }
     const code = newCode();
     const hash = fixed ? row.code_hash : hashCode(id, code).toString('hex');
-    await this.db.run('UPDATE email_codes SET code_hash = ?, tries = 0, sent_at = ?, expires_at = ? WHERE id = ?', [
+    const renewed = await this.db.run('UPDATE email_codes SET code_hash = ?, tries = 0, sent_at = ?, expires_at = ? WHERE id = ?', [
       hash,
       this.now(),
       this.now() + LIFETIME_MS,
       id,
     ]);
+    // The old code may have been used while we were busy.
+    if (renewed.changes !== 1) throw new AppError(410, 'This request has expired. Start again.');
     if (fixed) return this.challenge(id, { delivery: 'development' });
     await this.mailer.sendCode(row.email, row.purpose, code);
     return this.challenge(id);
@@ -91,16 +105,19 @@ export class EmailCodes {
 
   /** Use up a code. Each try is counted before it is compared. */
   async redeem(id, purpose, code, userId = null) {
-    const row = await this.db.transaction(async (tx) => {
+    const { row, refusal } = await this.db.transaction(async (tx) => {
       await tx.run('UPDATE email_codes SET tries = tries + 1 WHERE id = ?', [id]);
-      return tx.get('SELECT * FROM email_codes WHERE id = ? AND purpose = ? AND expires_at > ?', [id, purpose, this.now()]);
+      const found = await tx.get('SELECT * FROM email_codes WHERE id = ? AND purpose = ? AND expires_at > ?', [id, purpose, this.now()]);
+      // Returned, not thrown: throwing here would roll back and give the try back.
+      if (!found || (userId !== null && found.user_id !== userId)) return { refusal: EXPIRED };
+      if (found.tries > MAX_TRIES) return { refusal: TOO_MANY };
+      if (!timingSafeEqual(Buffer.from(found.code_hash, 'hex'), hashCode(id, code))) {
+        return { refusal: found.tries === MAX_TRIES ? TOO_MANY : WRONG };
+      }
+      await tx.run('DELETE FROM email_codes WHERE id = ?', [id]);
+      return { row: found };
     });
-    if (!row || (userId !== null && row.user_id !== userId)) throw invalidField('code', EXPIRED);
-    if (row.tries > MAX_TRIES) throw invalidField('code', TOO_MANY);
-    if (!timingSafeEqual(Buffer.from(row.code_hash, 'hex'), hashCode(id, code))) {
-      throw invalidField('code', row.tries === MAX_TRIES ? TOO_MANY : WRONG);
-    }
-    await this.db.run('DELETE FROM email_codes WHERE id = ?', [id]);
+    if (refusal) throw invalidField('code', refusal);
     return { email: row.email, userId: row.user_id, payload: JSON.parse(row.payload_json) };
   }
 }

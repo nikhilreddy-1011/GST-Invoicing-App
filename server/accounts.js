@@ -234,7 +234,8 @@ export class Accounts {
       return Boolean(user) && matches;
     });
     if (isOldHash(user.password_hash)) {
-      await this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', [await hashPassword(password), user.id]);
+      // Only replaces the hash that was checked, never a password that was changed meanwhile.
+      await this.db.run('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?', [await hashPassword(password), user.id, user.password_hash]);
     }
     return user.id;
   }
@@ -270,8 +271,20 @@ export class Accounts {
       'The username or recovery code is not correct.',
       async () => Boolean(user?.recovery_hash) && user.recovery_hash === hashRecoveryCode(recoveryCode),
     );
-    await this.setPassword(user.id, newPassword);
-    return { userId: user.id, recoveryCode: await this.setNewRecoveryCode(user.id) };
+    const passwordHash = await hashPassword(newPassword);
+    const nextCode = newRecoveryCode();
+    await this.db.transaction(async (tx) => {
+      // Only the request that replaces the old code goes on, so one code cannot be used twice.
+      const used = await tx.run('UPDATE users SET recovery_hash = ? WHERE id = ? AND recovery_hash = ?', [
+        hashRecoveryCode(nextCode),
+        user.id,
+        user.recovery_hash,
+      ]);
+      if (used.changes !== 1) throw new AppError(401, 'The username or recovery code is not correct.');
+      await this.savePassword(tx, user.id, passwordHash);
+    });
+    await this.limiter.clear(`password:${user.id}`);
+    return { userId: user.id, recoveryCode: nextCode };
   }
 
   async confirmPassword(userId, password) {

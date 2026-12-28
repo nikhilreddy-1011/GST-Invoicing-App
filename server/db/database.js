@@ -80,6 +80,11 @@ class Transaction {
     });
   }
 
+  /** Already inside a transaction, so reads here see one state anyway. */
+  async read(callback) {
+    return callback(this);
+  }
+
   /** A transaction inside this one. If it fails, only its own changes are undone. */
   async transaction(callback) {
     if (!this.open) throw new DbUsageError('This transaction has already ended.');
@@ -198,6 +203,11 @@ export class Database {
         await connection.release?.();
       }
     });
+  }
+
+  /** Several queries that must all see the same state, such as a document and its lines. */
+  async read(callback) {
+    return this.transaction(callback, 'read');
   }
 
   /** Use the driver with no one else on the connection, for work such as replacing the file. */

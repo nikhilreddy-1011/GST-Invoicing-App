@@ -42,9 +42,10 @@ export async function ageingReport(db, today) {
 
 /** Everything between the business and one customer, with a running balance. */
 export async function customerStatement(db, customerId, from, to) {
-  const customer = await getCustomer(db, customerId);
-  const entries = await db.all(
-    `SELECT invoice_date AS date, 1 AS step, 'Invoice' AS kind, number, total AS charge, NULL AS credit
+  return await db.read(async (tx) => {
+    const customer = await getCustomer(tx, customerId);
+    const entries = await tx.all(
+      `SELECT invoice_date AS date, 1 AS step, 'Invoice' AS kind, number, total AS charge, NULL AS credit
          FROM invoices WHERE customer_id = @customerId AND status = 'issued' AND invoice_date <= @to
        UNION ALL
        SELECT c.note_date, 2, 'Credit note', c.number, NULL, c.total
@@ -55,33 +56,34 @@ export async function customerStatement(db, customerId, from, to) {
          FROM payments p JOIN invoices i ON i.id = p.invoice_id
          WHERE i.customer_id = @customerId AND p.payment_date <= @to
        ORDER BY 1, 2, 4`,
-    { customerId, to },
-  );
+      { customerId, to },
+    );
 
-  let balance = 0;
-  const rows = [];
-  for (const { step: _step, ...entry } of entries) {
-    balance += (entry.charge ?? 0) - (entry.credit ?? 0);
-    if (entry.date >= from) rows.push({ ...entry, balance });
-  }
-  const opening = balance - rows.reduce((total, row) => total + (row.charge ?? 0) - (row.credit ?? 0), 0);
-  return {
-    title: `Statement for ${customer.name}`,
-    help: `${formatDate(from)} to ${formatDate(to)}.${customer.gstin ? ` GSTIN ${customer.gstin}.` : ''}`,
-    columns: [
-      date('date', 'Date'),
-      text('kind', 'Entry'),
-      text('number', 'Number'),
-      money('charge', 'Charged'),
-      money('credit', 'Paid or credited'),
-      money('balance', 'Balance'),
-    ],
-    rows: [
-      { date: from, kind: 'Balance brought forward', number: '', charge: null, credit: null, balance: opening },
-      ...rows,
-      { date: to, kind: 'Balance due', number: '', charge: null, credit: null, balance },
-    ],
-  };
+    let balance = 0;
+    const rows = [];
+    for (const { step: _step, ...entry } of entries) {
+      balance += (entry.charge ?? 0) - (entry.credit ?? 0);
+      if (entry.date >= from) rows.push({ ...entry, balance });
+    }
+    const opening = balance - rows.reduce((total, row) => total + (row.charge ?? 0) - (row.credit ?? 0), 0);
+    return {
+      title: `Statement for ${customer.name}`,
+      help: `${formatDate(from)} to ${formatDate(to)}.${customer.gstin ? ` GSTIN ${customer.gstin}.` : ''}`,
+      columns: [
+        date('date', 'Date'),
+        text('kind', 'Entry'),
+        text('number', 'Number'),
+        money('charge', 'Charged'),
+        money('credit', 'Paid or credited'),
+        money('balance', 'Balance'),
+      ],
+      rows: [
+        { date: from, kind: 'Balance brought forward', number: '', charge: null, credit: null, balance: opening },
+        ...rows,
+        { date: to, kind: 'Balance due', number: '', charge: null, credit: null, balance },
+      ],
+    };
+  });
 }
 
 /** Every invoice and credit note of a period, one row each. */
