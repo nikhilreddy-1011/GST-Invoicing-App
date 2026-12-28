@@ -6,6 +6,20 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 export const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
+/** Where people open the app, without a slash at the end. */
+function appUrl(env, port, hosted) {
+  if (!env.APP_URL) {
+    if (hosted && env.RESEND_API_KEY) throw new Error('Set APP_URL to the address of the app, for example https://invoices.example.com.');
+    return `http://localhost:${port}`;
+  }
+  const url = URL.canParse(env.APP_URL) ? new URL(env.APP_URL) : null;
+  const isLocal = url && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (!url || !(url.protocol === 'https:' || (url.protocol === 'http:' && isLocal))) {
+    throw new Error('APP_URL must start with https:// (http:// is allowed for localhost only).');
+  }
+  return env.APP_URL.replace(/\/+$/, '');
+}
+
 /** Read settings from environment variables. Every one has a safe default or is optional. */
 export function loadConfig(env = process.env) {
   const port = Number(env.PORT || 3000);
@@ -16,17 +30,35 @@ export function loadConfig(env = process.env) {
   if (admin !== 0 && admin !== 3) {
     throw new Error('Set ADMIN_USERNAME, ADMIN_EMAIL and ADMIN_PASSWORD together, or none of them.');
   }
-  if (env.SMTP_HOST && !env.MAIL_FROM) throw new Error('Set MAIL_FROM to the address that emails come from.');
+  if (env.SMTP_HOST && !env.RESEND_API_KEY && !env.MAIL_FROM) throw new Error('Set MAIL_FROM to the address that emails come from.');
+  const hosted = env.TRUST_PROXY === 'true' || Boolean(env.VERCEL || env.RENDER);
+  const production = env.NODE_ENV === 'production';
+  const dataDir = path.resolve(ROOT, env.DATA_DIR || 'data');
+  // Render forgets every file outside its disk at each deploy, so refuse to put the books there.
+  if (env.RENDER && !dataDir.startsWith('/var/data/')) {
+    throw new Error('On Render, attach a disk at /var/data and set DATA_DIR=/var/data/gst-invoicing.');
+  }
+  const proxyHops = Number(env.PROXY_HOPS || 1);
+  if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smtpPort = Number(env.SMTP_PORT || 587);
   return {
     port,
-    dataDir: path.resolve(ROOT, env.DATA_DIR || 'data'),
-    trustProxy: env.TRUST_PROXY === 'true',
+    dataDir,
+    // How many proxies stand in front of the app, or false for none.
+    trustProxy: env.TRUST_PROXY === 'true' && proxyHops,
+    logClientIp: env.LOG_CLIENT_IP === 'true',
     admin: admin ? { username: env.ADMIN_USERNAME, email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD } : null,
     loadSampleData: env.LOAD_SAMPLE_DATA === 'true',
     allowSignUp: env.ALLOW_SIGN_UP !== 'false',
+    // The address in password links. It is never taken from a request, which anyone can forge.
+    appUrl: appUrl(env, port, hosted),
+    // The fixed test code. isLocalRequest() must also agree for every request.
+    localTestCode: env.NODE_ENV === 'development' && !hosted,
     mail: {
-      hosted: env.TRUST_PROXY === 'true',
+      resendApiKey: env.RESEND_API_KEY || null,
+      domain: env.MAIL_DOMAIN || 'gstinvoice.learniq.study',
+      hosted,
+      production,
       from: env.MAIL_FROM,
       smtp: env.SMTP_HOST
         ? {

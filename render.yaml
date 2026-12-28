@@ -1,0 +1,31 @@
+# Render Blueprint for the server. The paid plan is needed: only it can have a disk.
+services:
+  - type: web
+    name: gst-invoicing-api
+    runtime: node
+    plan: starter
+    region: singapore
+    branch: main
+    buildCommand: npm ci --omit=dev --ignore-scripts
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    disk:
+      name: gst-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data/gst-invoicing
+      - key: TRUST_PROXY
+        value: "true"
+      - key: MAIL_DOMAIN
+        value: gstinvoice.learniq.study
+      # Asked for in the dashboard, so that they are never in the repository.
+      - key: APP_URL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false

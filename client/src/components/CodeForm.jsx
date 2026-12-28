@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { MailCheck, Terminal } from 'lucide-react';
+import { CircleCheck, MailCheck, Terminal } from 'lucide-react';
 import { api } from '../api.js';
 import { useAction } from '../hooks.js';
-import { Field, FormError } from './forms.jsx';
+import { FormError } from './forms.jsx';
+import { OtpInput } from './OtpInput.jsx';
 
 /** Seconds until another code may be asked for. */
 function useCooldown(seconds) {
@@ -25,9 +26,9 @@ function useCooldown(seconds) {
 
 /**
  * Asks for the six digits from the email. `request` is the server's answer to the first step.
- * `onConfirm` gets the code. `children` can add more fields, such as a new password.
+ * `onConfirm` gets the code.
  */
-export function CodeForm({ request, sentTo, onConfirm, submitLabel, children }) {
+export function CodeForm({ request, email, onConfirm, submitLabel = 'Verify' }) {
   const [code, setCode] = useState('');
   const [secondsLeft, restart] = useCooldown(request.resendAfterSeconds);
   const confirm = useAction(() => onConfirm(code));
@@ -36,50 +37,68 @@ export function CodeForm({ request, sentTo, onConfirm, submitLabel, children }) 
     restart(next.resendAfterSeconds);
     setCode('');
     confirm.reset();
+    return true;
   });
+  const [isResent, setResent] = useState(false);
   const fields = confirm.error?.fields ?? {};
+  // Only the server decides this: it is set for a test sign in on this computer.
+  const development = request.delivery === 'development';
 
   return (
     <form
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        confirm.run();
+        if (code.length === 6 && !confirm.busy) confirm.run();
       }}
     >
       <p className="code-sent" role="status">
         {request.delivery === 'email' ? <MailCheck aria-hidden="true" /> : <Terminal aria-hidden="true" />}
-        {request.delivery === 'email'
-          ? `${sentTo} It works for 10 minutes. Look in the spam folder too.`
-          : 'Email is not set up on this server. The code is in the terminal window where the app runs. It works for 10 minutes.'}
+        <span>
+          {request.delivery === 'email' && 'We sent a 6-digit verification code to '}
+          {request.delivery === 'terminal' && 'Email is not set up, so the code is in the terminal where the app runs. It is for '}
+          {development && 'No email is sent in development mode. Signing in as '}
+          <strong>{email}</strong>. It works for 5 minutes.
+        </span>
       </p>
-      <Field label="Code" error={fields.code}>
-        {(props) => (
-          <input
-            {...props}
-            className="code-input"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={6}
-            autoFocus
-            value={code}
-            onChange={(event) => {
-              setCode(event.target.value.replaceAll(/\D/g, ''));
-              confirm.clearErrors(['code']);
-            }}
-          />
-        )}
-      </Field>
-      {children?.({ fields, clearErrors: confirm.clearErrors })}
-      {Object.keys(fields).length === 0 && <FormError error={confirm.error} />}
+      <OtpInput
+        value={code}
+        invalid={Boolean(fields.code)}
+        disabled={confirm.busy}
+        onChange={(value) => {
+          setCode(value);
+          confirm.clearErrors(['code']);
+        }}
+      />
+      {development && <p className="otp-note">Development Mode: Use OTP 123456 for testing.</p>}
+      {fields.code && (
+        <p className="field-error otp-error" role="alert">
+          {fields.code}
+        </p>
+      )}
+      {!fields.code && <FormError error={confirm.error} />}
       <FormError error={resend.error} />
+      {isResent && !resend.error && (
+        <p className="otp-success" role="status">
+          <CircleCheck aria-hidden="true" />
+          {development ? 'The test code is ready again.' : 'A new code was sent. The old one no longer works.'}
+        </p>
+      )}
       <button type="submit" className="button primary wide" disabled={confirm.busy || code.length < 6}>
         {confirm.busy && <span className="spinner" aria-hidden="true" />}
-        {submitLabel}
+        {confirm.busy ? 'Verifying' : submitLabel}
       </button>
       <p className="code-resend">
-        <button type="button" className="link" disabled={secondsLeft > 0 || resend.busy} onClick={() => resend.run()}>
-          {secondsLeft > 0 ? `Send a new code in ${secondsLeft} s` : 'Send a new code'}
+        <button
+          type="button"
+          className="link"
+          disabled={secondsLeft > 0 || resend.busy || confirm.busy}
+          onClick={async () => {
+            setResent(false);
+            setResent(Boolean(await resend.run()));
+          }}
+        >
+          {secondsLeft > 0 ? `Resend OTP in ${secondsLeft} s` : 'Resend OTP'}
         </button>
       </p>
     </form>

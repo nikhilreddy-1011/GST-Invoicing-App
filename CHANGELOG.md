@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0
+
+- Every sign in needs a 6-digit code sent by email. No session exists before it
+- Codes work for 5 minutes, once, with 5 tries. A new one can be asked for after 60 seconds
+- Email through Resend, with HTML emails. SMTP still works
+- Forgot password sends a single-use link that works for 15 minutes, in place of a code
+- Resetting a password no longer signs in by itself
+- Six-box code entry
+- `NODE_ENV=development` allows the test code 123456 on localhost only
+- Production never prints codes or links
+- Fixed: the two-server development setup refused every change
+- The pages can be hosted on Vercel and the server on Render, see `docs/DEPLOY.md`
+
 ## 1.2.0
 
 New

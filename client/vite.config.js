@@ -8,6 +8,7 @@ export default defineConfig({
     port: 5173,
     // The rules in shared/ are used by both the browser and the server.
     fs: { allow: ['..'] },
-    proxy: { '/api': 'http://localhost:3000' },
+    // The Host header is kept, so the server sees that the request comes from its own page.
+    proxy: { '/api': { target: 'http://localhost:3000', changeOrigin: false } },
   },
 });

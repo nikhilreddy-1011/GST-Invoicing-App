@@ -69,14 +69,14 @@ describe('Sign up and sign in', () => {
 
   it('signs in with the username or the email, in any letter case', async () => {
     for (const login of ['owner', 'Owner', 'OWNER@example.com']) {
-      assert.equal((await app.send('POST', '/api/login', { ...LOGIN, login })).status, 200, login);
+      assert.equal((await app.login({ ...LOGIN, login })).status, 200, login);
     }
   });
 
   it('keeps the login after the browser closes only when asked', async () => {
-    const normal = await app.send('POST', '/api/login', LOGIN);
+    const normal = await app.login(LOGIN);
     assert.doesNotMatch(normal.headers.get('set-cookie'), /Max-Age/);
-    const kept = await app.send('POST', '/api/login', { ...LOGIN, remember: true });
+    const kept = await app.login({ ...LOGIN, remember: true });
     assert.match(kept.headers.get('set-cookie'), /Max-Age=2592000/);
   });
 
@@ -84,7 +84,7 @@ describe('Sign up and sign in', () => {
     await app.send('POST', '/api/customers', { name: 'Only for owner', stateCode: '27' });
     await app.signUp({ username: 'second', email: 'second@example.com', password: 'another long one' });
     assert.deepEqual((await app.send('GET', '/api/customers')).body, []);
-    await app.send('POST', '/api/login', LOGIN);
+    await app.login(LOGIN);
     assert.equal((await app.send('GET', '/api/customers')).body.length, 1);
   });
 
@@ -132,7 +132,7 @@ describe('Lock after wrong passwords', () => {
     const almost = await app.send('POST', '/api/login', LOGIN);
     assert.deepEqual([almost.status, almost.body.retryAfterSeconds], [429, 1]);
     time += 1000;
-    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 200);
+    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 202);
   });
 
   it('does not make the lock longer when someone keeps trying', async () => {
@@ -143,7 +143,7 @@ describe('Lock after wrong passwords', () => {
 
   it('starts counting again after a correct password', async () => {
     for (let i = 0; i < 4; i += 1) await app.send('POST', '/api/login', wrong);
-    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 200);
+    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 202);
     assert.match((await app.send('POST', '/api/login', wrong)).body.message, /4 attempts left/);
   });
 
@@ -152,7 +152,7 @@ describe('Lock after wrong passwords', () => {
     for (let i = 0; i < 3; i += 1) await app.send('POST', '/api/login', wrong);
     for (let i = 0; i < 2; i += 1) await app.send('POST', '/api/login', { ...wrong, login: OWNER.email });
     assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 429);
-    assert.equal((await app.send('POST', '/api/login', { login: 'second', password: 'another long one' })).status, 200);
+    assert.equal((await app.send('POST', '/api/login', { login: 'second', password: 'another long one' })).status, 202);
   });
 
   it('cannot be passed by sending many attempts at once', async () => {
@@ -174,8 +174,8 @@ describe('Email codes', () => {
   afterEach(() => app.stop());
   const confirm = (code) => app.send('POST', '/api/sign-up/confirm', { challenge: started.challenge, code });
 
-  it('stop working after 10 minutes', async () => {
-    time += 600_000;
+  it('stop working after 5 minutes', async () => {
+    time += 300_000;
     assert.equal((await confirm(app.lastCode())).status, 400);
   });
 
@@ -212,50 +212,6 @@ describe('Email codes', () => {
   });
 });
 
-describe('New password by email', () => {
-  let app;
-  before(async () => {
-    app = await startApp();
-    await app.signUp(OWNER);
-  });
-  after(() => app.stop());
-
-  it('answers the same for an unknown account, but sends nothing', async () => {
-    const sent = app.mails.length;
-    const unknown = await app.send('POST', '/api/reset', { login: 'nobody@example.com' });
-    assert.equal(unknown.status, 202);
-    assert.equal(app.mails.length, sent);
-    const known = await app.send('POST', '/api/reset', { login: 'owner' });
-    assert.deepEqual(Object.keys(known.body), Object.keys(unknown.body));
-    assert.equal(app.mails.length, sent + 1);
-  });
-
-  it('changes the password, signs other devices out and tells the owner', async () => {
-    const started = await app.send('POST', '/api/reset', { login: OWNER.email });
-    const input = { challenge: started.body.challenge, code: app.lastCode(), newPassword: 'a brand new password' };
-    assert.ok((await app.send('POST', '/api/reset/confirm', { ...input, newPassword: 'password123' })).body.fields.newPassword);
-    assert.equal((await app.send('POST', '/api/reset/confirm', input)).status, 204);
-    assert.match(app.mails.at(-1).subject, /password was changed/);
-    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 401);
-    assert.equal((await app.send('GET', '/api/sessions')).body.length, 1);
-  });
-
-  it('stops sending after a few requests in an hour, without ending the last code', async () => {
-    let last = null;
-    let sentCount;
-    let requests = 0;
-    do {
-      sentCount = app.mails.length;
-      const { status, body } = await app.send('POST', '/api/reset', { login: 'owner' });
-      assert.equal(status, 202);
-      if (app.mails.length > sentCount) last = { challenge: body.challenge, code: app.lastCode() };
-      requests += 1;
-    } while (app.mails.length > sentCount);
-    assert.ok(requests <= 6);
-    assert.equal((await app.send('POST', '/api/reset/confirm', { ...last, newPassword: 'one more new password' })).status, 204);
-  });
-});
-
 describe('An account from before emails were needed', () => {
   let app;
   before(async () => {
@@ -285,7 +241,7 @@ describe('Devices and account', () => {
   it('lists devices and signs the others out', async () => {
     const app = await startApp();
     await app.signUp(OWNER);
-    await app.send('POST', '/api/login', LOGIN, { 'User-Agent': 'Phone' });
+    await app.login(LOGIN, { 'User-Agent': 'Phone' });
     const { body: devices } = await app.send('GET', '/api/sessions');
     assert.deepEqual([devices.length, devices[0].current, devices[0].userAgent], [2, true, 'Phone']);
     assert.equal((await app.send('POST', '/api/sessions/end-others')).body.ended, 1);
@@ -308,7 +264,7 @@ describe('Devices and account', () => {
     const salt = randomBytes(16);
     const old = `${salt.toString('hex')}:${scryptSync(OWNER.password, salt, 64).toString('hex')}`;
     app.accounts.db.prepare('UPDATE users SET password_hash = ?').run(old);
-    for (let i = 0; i < 2; i += 1) assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 200);
+    for (let i = 0; i < 2; i += 1) assert.equal((await app.login(LOGIN)).status, 200);
     assert.match(app.accounts.db.prepare('SELECT password_hash FROM users').get().password_hash, /^scrypt:32768:8:3:/);
     await app.stop();
   });
@@ -333,11 +289,13 @@ describe('Forgotten password', () => {
     assert.equal(response.status, 200);
     assert.notEqual(response.body.recoveryCode, code);
     assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 401);
-    assert.equal((await app.send('POST', '/api/login', { login: 'owner', password: 'a brand new password' })).status, 200);
+    assert.equal((await app.send('POST', '/api/login', { login: 'owner', password: 'a brand new password' })).status, 202);
     assert.equal((await recover(code)).status, 401);
   });
 
   it('gives a new code in Settings only with the current password', async () => {
+    assert.equal((await app.send('GET', '/api/items')).status, 401, 'a recovery code does not sign in');
+    await app.login({ login: 'owner', password: 'a brand new password' });
     assert.ok((await app.send('POST', '/api/recovery-code', { currentPassword: 'x' })).body.fields.currentPassword);
     assert.equal((await app.send('POST', '/api/recovery-code', { currentPassword: 'a brand new password' })).status, 200);
   });

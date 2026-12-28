@@ -1,33 +1,44 @@
 import { AttemptLimiter } from '../accounts.js';
 import { endOtherSessions, endSession, listSessions, sessionUserId, startSession } from '../auth.js';
 import { EmailCodes } from '../emailCodes.js';
-import { AppError } from '../errors.js';
+import { AppError, invalidField } from '../errors.js';
+import { isLocalRequest } from '../localRequest.js';
+import { PasswordResets, RESET_MINUTES } from '../passwordResets.js';
 import { hashPassword } from '../passwords.js';
 import { loadSampleData } from '../services/sample.js';
 import * as v from '../validation.js';
 
 const HOUR_MS = 60 * 60 * 1000;
+// Only for testing on the developer's own computer. See isDevelopment below.
+const LOCAL_TEST_CODE = '123456';
 
 /** Routes that work before signing in: sign in, sign up and a forgotten password. */
-export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now }) {
+export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode }) {
   const codes = new EmailCodes(accounts.db, mailer, { now });
+  const resets = new PasswordResets(accounts.db, { now });
   const perAddress = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
-  const perConnection = new AttemptLimiter(accounts.db, { max: 20, lockMs: HOUR_MS, now });
+  // Every sign in sends a code, so sign in is allowed more often.
+  const signInsPerAddress = new AttemptLimiter(accounts.db, { max: 10, lockMs: HOUR_MS, now });
+  const perConnection = new AttemptLimiter(accounts.db, { max: 30, lockMs: HOUR_MS, now });
 
   /** Keeps the app from being used to flood someone's mailbox. */
-  const countEmail = (req, email) => {
+  const countEmail = (req, email, purpose) => {
     perConnection.reserve(`mail-from:${req.ip}`, 'Too many emails from this connection.');
-    perAddress.reserve(`mail-to:${email.toLowerCase()}`, 'Too many emails to this address.');
+    const limiter = purpose === 'login' ? signInsPerAddress : perAddress;
+    limiter.reserve(`mail-${purpose}:${email.toLowerCase()}`, 'Too many emails to this address.');
   };
 
-  const isWithinLimit = (user) => {
-    try {
-      perAddress.reserve(`mail-to:${user.email.toLowerCase()}`, '');
-      return true;
-    } catch {
-      logger.warn('Too many reset codes were asked for', { userId: user.id });
-      return false;
+  const isDevelopment = (req) => localTestCode && isLocalRequest(req);
+
+  /** The second step of signing in. No session exists until its code has been typed in. */
+  const sendSignInCode = async (req, { userId, email, payload }) => {
+    const fixedCode = isDevelopment(req) ? LOCAL_TEST_CODE : undefined;
+    if (!fixedCode) {
+      if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet, so nobody can sign in. Ask the person who runs it.');
+      countEmail(req, email, 'login');
     }
+    const challenge = await codes.start({ purpose: 'login', email, userId, payload, fixedCode });
+    return { step: 'code', email, ...challenge };
   };
 
   app.get('/api/session', (req, res) => {
@@ -46,7 +57,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     if (!allowSignUp) throw new AppError(403, 'New accounts are switched off on this server.');
     const { username, email, password, loadSample } = v.parse(v.signUpSchema, req.body);
     accounts.checkIsFree({ username, email });
-    countEmail(req, email);
+    countEmail(req, email, 'sign-up');
     const payload = { username, passwordHash: await hashPassword(password), loadSample };
     res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
   });
@@ -61,52 +72,95 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   });
   app.post('/api/codes/resend', async (req, res) => {
     const { challenge } = v.parse(v.resendSchema, req.body);
-    res.json(await codes.resend(challenge, (email) => countEmail(req, email)));
+    res.json(
+      await codes.resend(challenge, {
+        beforeSending: (email, purpose) => countEmail(req, email, purpose),
+        isDevelopment: isDevelopment(req),
+      }),
+    );
   });
 
+  // Step one: the password. It never starts a session.
   app.post('/api/login', async (req, res) => {
     const input = v.parse(v.loginSchema, req.body);
     const userId = await accounts.checkLogin(input);
-    startSession(accounts.db, userId, req, res, { remember: input.remember });
+    const user = accounts.user(userId);
+    const payload = { remember: input.remember };
+    if (!user.emailVerified) {
+      // An account from before emails were needed: it has to prove an address first.
+      const { id } = codes.create({ purpose: 'login-email', email: `account:${userId}`, userId, payload });
+      return res.status(202).json({ step: 'email', ticket: id, email: user.email });
+    }
+    return res.status(202).json(await sendSignInCode(req, { userId, email: user.email, payload }));
+  });
+  app.post('/api/login/email', async (req, res) => {
+    const { ticket, email } = v.parse(v.loginEmailSchema, req.body);
+    const pending = codes.find(ticket, 'login-email');
+    if (!pending) throw new AppError(410, 'This sign in has expired. Start again.');
+    accounts.checkIsFree({ email }, pending.userId);
+    res.status(202).json(await sendSignInCode(req, { userId: pending.userId, email, payload: { ...pending.payload, confirmEmail: true } }));
+  });
+  // Step two: the code from the email.
+  app.post('/api/login/verify', (req, res) => {
+    const input = v.parse(v.codeSchema, req.body);
+    // A request made with the test code works only where the test code works.
+    if (codes.find(input.challenge, 'login')?.payload.development && !isDevelopment(req)) {
+      throw invalidField('code', 'This code is not correct. Check it and try again.');
+    }
+    const { email, userId, payload } = codes.redeem(input.challenge, 'login', input.code);
+    if (payload.confirmEmail) accounts.confirmEmail(userId, email);
+    startSession(accounts.db, userId, req, res, { remember: payload.remember });
     res.json({ username: accounts.user(userId).username });
   });
 
+  // The recovery code sets a new password. Signing in afterwards still needs an emailed code.
   app.post('/api/recover', async (req, res) => {
     const input = v.parse(v.recoverSchema, req.body);
     v.checkNewPassword(input.newPassword, { username: input.login });
     const { userId, recoveryCode } = await accounts.recover(input);
-    startSession(accounts.db, userId, req, res);
     logger.info('Password reset with a recovery code', { userId });
     res.json({ recoveryCode });
   });
 
   // The answer is the same whether the account exists or not, and does not wait for the email.
   app.post('/api/reset', (req, res) => {
-    const { login } = v.parse(v.resetRequestSchema, req.body);
+    const { email } = v.parse(v.resetRequestSchema, req.body);
     if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet. Use your recovery code.');
     perConnection.reserve(`mail-from:${req.ip}`, 'Too many requests from this connection.');
-    const user = accounts.find(login);
-    // Without a confirmed address the request is only for show: it has no user and nothing is sent.
-    // The same goes for the sixth request in an hour, so that nobody can guess at code after code.
-    const canSend = Boolean(user?.email_verified_at) && isWithinLimit(user);
-    const { id, code } = codes.create({
-      purpose: 'reset-password',
-      email: canSend ? user.email : `for-show:${login}`,
-      userId: canSend ? user.id : null,
-    });
-    if (canSend) mailer.sendCode(user.email, 'reset-password', code).catch(() => logger.warn('A reset code was not sent', { userId: user.id }));
-    res.status(202).json(codes.challenge(id));
+    const user = accounts.find(email);
+    if (user?.email_verified_at && isWithinResetLimit(user)) {
+      const link = `${appUrl}/reset-password?token=${resets.create(user.id)}`;
+      mailer.sendResetLink(user.email, link).catch(() => logger.warn('A reset link was not sent', { userId: user.id }));
+    }
+    res.status(202).json({ expiresInMinutes: RESET_MINUTES });
+  });
+  const isWithinResetLimit = (user) => {
+    try {
+      perAddress.reserve(`mail-reset:${user.email.toLowerCase()}`, '');
+      return true;
+    } catch {
+      logger.warn('Too many reset links were asked for', { userId: user.id });
+      return false;
+    }
+  };
+
+  const LINK_ENDED = 'This link has expired or was already used. Ask for a new one.';
+  app.post('/api/reset/check', (req, res) => {
+    const { token } = v.parse(v.resetTokenSchema, req.body);
+    if (!resets.userId(token)) throw new AppError(410, LINK_ENDED);
+    res.status(204).end();
   });
   app.post('/api/reset/confirm', async (req, res) => {
     const input = v.parse(v.resetSchema, req.body);
-    v.checkNewPassword(input.newPassword);
-    const { userId } = codes.redeem(input.challenge, 'reset-password', input.code);
-    if (!userId) throw new AppError(400, 'This request no longer works. Start again.');
+    const userId = resets.userId(input.token);
+    if (!userId) throw new AppError(410, LINK_ENDED);
     const user = accounts.user(userId);
+    // A password that breaks the rules does not use up the link.
+    v.checkNewPassword(input.newPassword, user);
+    if (!resets.consume(input.token)) throw new AppError(410, LINK_ENDED);
     await accounts.setPassword(userId, input.newPassword);
-    startSession(accounts.db, userId, req, res);
     logger.info('Password reset by email', { userId });
-    tellOwner(mailer, user, 'Your password was changed', 'The password of your GST Invoicing account was changed with a code from this email address.');
+    tellOwner(mailer, user, 'Your password was changed', 'The password of your GST Invoicing account was changed with a link sent to this email address.');
     res.status(204).end();
   });
   return { codes, countEmail };
@@ -116,7 +170,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
 function tellOwner(mailer, user, subject, text) {
   if (!mailer.sends || !user.emailVerified) return;
   const advice = 'If this was not you, choose "Forgot password?" on the sign-in page now.';
-  mailer.send({ to: user.email, subject, text: `${text}\n\n${advice}` }).catch(() => {});
+  mailer.send({ to: user.email, subject, text: `${text}\n\n${advice}` }, 'security').catch(() => {});
 }
 
 /** Routes for the signed-in user's own account. They also work while the email is not confirmed yet. */
@@ -131,7 +185,7 @@ export function addAccountRoutes(app, { accounts, mailer, logger }, { codes, cou
     // The first address comes straight after signing in. Changing a confirmed one needs the password.
     if (req.user.emailVerified) await accounts.confirmPassword(req.user.id, currentPassword);
     accounts.checkIsFree({ email }, req.user.id);
-    countEmail(req, email);
+    countEmail(req, email, 'change-email');
     res.status(202).json(await codes.start({ purpose: 'change-email', email, userId: req.user.id }));
   });
   app.post('/api/email/confirm', (req, res) => {

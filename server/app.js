@@ -39,11 +39,25 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const backupLog = (book) => path.join(book.dataDir, 'last-backup.txt');
 
 /** `clock` gives today's date and `now` the time in milliseconds. Tests replace them. */
-export function createApp({ accounts, mailer, logger, trustProxy = false, allowSignUp = true, clock = todayInIndia, now = Date.now }) {
+export function createApp({
+  accounts,
+  mailer,
+  logger,
+  trustProxy = false,
+  allowSignUp = true,
+  clock = todayInIndia,
+  now = Date.now,
+  appUrl = 'http://localhost:3000',
+  localTestCode = false,
+  logClientIp = false,
+}) {
   const app = express();
   const invoiceEmails = new AttemptLimiter(accounts.db, { max: 50, lockMs: DAY_MS, now });
 
-  if (trustProxy) app.set('trust proxy', 1);
+  // The number of proxies to believe. `true`, as tests and older callers pass it, means one.
+  if (trustProxy) app.set('trust proxy', Number(trustProxy));
+  // The pages can be on another host that passes /api on to this server, such as Vercel.
+  const appOrigin = new URL(appUrl).origin;
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -51,14 +65,14 @@ export function createApp({ accounts, mailer, logger, trustProxy = false, allowS
         directives: { 'img-src': ["'self'", 'data:', 'blob:'], 'style-src': ["'self'"], 'upgrade-insecure-requests': null },
       },
       // The app also runs on plain http://localhost, where this header would lock the user out.
-      strictTransportSecurity: trustProxy,
+      strictTransportSecurity: Boolean(trustProxy),
     }),
   );
   app.use(compression());
-  app.use(logRequests(logger));
+  app.use(logRequests(logger, logClientIp));
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    next(isForeignOrigin(req) ? new AppError(403, 'This request came from another website and was refused.') : undefined);
+    next(isForeignOrigin(req, appOrigin) ? new AppError(403, 'This request came from another website and was refused.') : undefined);
   });
   app.use('/api', express.json({ limit: '1mb' }));
 
@@ -67,7 +81,7 @@ export function createApp({ accounts, mailer, logger, trustProxy = false, allowS
     accounts.db.prepare('SELECT 1').get();
     res.json({ status: 'ok', version: VERSION });
   });
-  const context = { accounts, mailer, logger, allowSignUp, clock, now };
+  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode };
   const access = addPublicRoutes(app, context);
 
   // Everything below needs a signed-in user.
@@ -351,21 +365,30 @@ function sendPdf(res, number, content) {
 }
 
 /** Browsers send Origin with every request that changes data. It must be this site. */
-function isForeignOrigin(req) {
+function isForeignOrigin(req, appOrigin) {
   const { origin, host } = req.headers;
-  if (!origin || req.method === 'GET' || req.method === 'HEAD') return false;
+  if (!origin || req.method === 'GET' || req.method === 'HEAD' || origin === appOrigin) return false;
   return !URL.canParse(origin) || new URL(origin).host !== host;
 }
 
-function logRequests(logger) {
+function logRequests(logger, logClientIp) {
   return (req, res, next) => {
     const started = performance.now();
     req.requestId = randomUUID().slice(0, 8);
     res.set('X-Request-Id', req.requestId);
     const { method, path: requestPath } = req;
+    // Only while checking PROXY_HOPS: shows which address the rate limits use.
+    const client = logClientIp ? { ip: req.ip, forwardedFor: req.headers['x-forwarded-for'] } : {};
     res.on('finish', () => {
       if (!requestPath.startsWith('/api') || requestPath === '/api/health') return;
-      logger.info('Request', { requestId: req.requestId, method, path: requestPath, status: res.statusCode, ms: Math.round(performance.now() - started) });
+      logger.info('Request', {
+        requestId: req.requestId,
+        method,
+        path: requestPath,
+        status: res.statusCode,
+        ms: Math.round(performance.now() - started),
+        ...client,
+      });
     });
     next();
   };

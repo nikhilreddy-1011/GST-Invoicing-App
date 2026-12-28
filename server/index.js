@@ -25,7 +25,8 @@ async function main() {
   const mailer = new Mailer(config.mail, { logger });
   await createAccountFromEnvironment(accounts, config);
 
-  const app = createApp({ accounts, mailer, logger, trustProxy: config.trustProxy, allowSignUp: config.allowSignUp });
+  const { trustProxy, allowSignUp, appUrl, localTestCode, logClientIp } = config;
+  const app = createApp({ accounts, mailer, logger, trustProxy, allowSignUp, appUrl, localTestCode, logClientIp });
   const server = app.listen(config.port, (error) => {
     if (error) {
       const reason = error.code === 'EADDRINUSE' ? `Port ${config.port} is already in use. Set PORT to another number.` : error.message;
@@ -33,8 +34,9 @@ async function main() {
       process.exit(1);
     }
     logger.info(`GST Invoicing ${VERSION} is running at http://localhost:${server.address().port}`, { dataDir: config.dataDir });
-    if (!mailer.usable) logger.warn('Set SMTP_HOST and MAIL_FROM. Until then nobody can sign up, because the app cannot confirm email addresses');
+    if (!mailer.usable) logger.warn('Set RESEND_API_KEY. Until then nobody can sign up or sign in, because the app cannot send codes');
     else if (!mailer.sends) logger.warn('Email is not set up. Confirmation codes appear here in the terminal');
+    if (localTestCode) logger.warn('Development mode: sign in from this computer with the fixed test code. Never use this on a server');
   });
 
   const stop = (signal) => {

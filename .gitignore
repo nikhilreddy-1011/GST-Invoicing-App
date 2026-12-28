@@ -4,3 +4,6 @@ data/
 release/
 .env
 *.log
+*.db
+*.sqlite
+*.sqlite3

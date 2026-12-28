@@ -43,10 +43,20 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 
 1. `POST /api/sign-up` checks the input and that the username and email are free. It hashes the password and keeps everything in `email_codes`, not in `users`.
 2. `EmailCodes` creates a random 6-digit code and `Mailer` sends it. Only a hash of the code is stored. The browser gets a random `challenge` that stands for this request.
-3. `POST /api/sign-up/confirm` compares the code. It works for 10 minutes and five tries. After 60 seconds a new one can be asked for.
+3. `POST /api/sign-up/confirm` compares the code. It works for 5 minutes and five tries. After 60 seconds a new one can be asked for.
 4. Only now is the account created. The check for a free email runs again, and `UNIQUE` in the database is the final guard.
 
-A new password and a new email address use the same codes with another `purpose`. For a forgotten password, the answer is the same whether or not the account exists.
+## What happens when someone signs in
+
+1. `POST /api/login` checks the password. It sends a code and returns a `challenge`, but no session cookie.
+2. `POST /api/login/verify` compares the code. Only then does `startSession` run.
+3. An older account without a confirmed email gets a `ticket` first and names an address at `POST /api/login/email`.
+
+For local testing the code is fixed at `123456`, only if `NODE_ENV=development` and `isLocalRequest` in `localRequest.js` agrees. Both are checked again when the code is verified.
+
+## What happens when someone forgets the password
+
+`POST /api/reset` gives the same answer for every address. For a confirmed one, `PasswordResets` makes a random token, stores its hash and emails a link built from `APP_URL`. `POST /api/reset/confirm` uses the token up, changes the password and ends every session and waiting code.
 
 ## Decisions
 
@@ -100,8 +110,8 @@ A new password and a new email address use the same codes with another `purpose`
 
 - Passwords are hashed with scrypt and a random salt. The cost is stored with the hash, and older hashes are renewed at the next sign-in. The database stores only a hash of each session token.
 - No route opens a book until the email of the account is confirmed.
-- Codes from email are random, stored as a hash, and stop working after 10 minutes, five wrong tries or one use.
-- On a hosted server without email settings nobody can sign up. Codes are never written to a log there.
+- Codes from email are random, stored as a hash, and stop working after 5 minutes, five wrong tries or one use. Password links work for 15 minutes, once.
+- On a hosted or production server without email settings nobody can sign up or sign in. Codes and links are never written to a log there.
 - The session cookie is `HttpOnly` and `SameSite=Strict`. Changes from another website are refused by checking `Origin`.
 - Five wrong passwords lock that login for 10 minutes. Other accounts are not affected.
 - An unknown username takes as long to refuse as a wrong password.

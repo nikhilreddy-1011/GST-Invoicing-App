@@ -119,6 +119,14 @@
 .access-help { margin-top: 1rem; text-align: center; }
 .code-sent { display: flex; align-items: center; gap: 0.75rem; margin-top: 1.05rem; padding: 0.75rem 1rem; border-radius: 12px; background: var(--brand-soft); color: var(--brand-dark); font-size: 0.875rem; }
 .code-sent svg { width: 1.4rem; height: 1.4rem; }
-.code-input { min-height: 3.5rem !important; font-size: 1.75rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0.45em; text-align: center; text-indent: 0.45em; }
 .code-resend { margin-top: 1rem; text-align: center; }
 .link:disabled { color: var(--muted); text-decoration: none; cursor: default; }
+.code-sent span { min-width: 0; overflow-wrap: anywhere; }
+.otp { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.5rem; margin: 1.2rem 0 0.9rem; }
+.access .otp input, .otp input { width: 100%; min-width: 0; min-height: 3.4rem; padding: 0; font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
+.otp.has-error input { border-color: var(--bad); }
+.otp-note { margin: 0 0 0.9rem; padding: 0.55rem 0.8rem; border: 1px dashed var(--brand); border-radius: 10px; background: #f6f5ff; color: var(--brand-dark); font-size: 0.875rem; text-align: center; }
+.otp-error { margin: 0 0 0.9rem; text-align: center; }
+.otp-success { display: flex; align-items: center; justify-content: center; gap: 0.45rem; margin: 0 0 0.9rem; color: var(--brand-dark); font-size: 0.875rem; }
+.otp-success svg { flex: none; width: 1.1rem; height: 1.1rem; }
+.access .otp + .button, .access .otp-note + .button, .access .otp-error + .button, .access .otp-success + .button, .otp + .button, .otp-note + .button, .otp-error + .button { margin-top: 0; }

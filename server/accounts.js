@@ -9,7 +9,8 @@ import { BOOK_FILE, Store } from './store.js';
 
 const SCHEMA = readSql('./accounts.sql');
 const VERSION_2 = readSql('./migrations/accounts-2.sql');
-const NEWEST = 2;
+const VERSION_3 = readSql('./migrations/accounts-3.sql');
+const NEWEST = 3;
 const STEPS = {
   0: (db) => {
     db.exec(SCHEMA);
@@ -18,6 +19,10 @@ const STEPS = {
   1: (db) => {
     db.exec(VERSION_2);
     return 2;
+  },
+  2: (db) => {
+    db.exec(VERSION_3);
+    return 3;
   },
 };
 
@@ -179,6 +184,7 @@ export class Accounts {
       this.checkIsFree({ email }, userId);
       this.releaseUnconfirmed(email);
       this.db.prepare("UPDATE users SET email = ?, email_verified_at = datetime('now') WHERE id = ?").run(email, userId);
+      this.db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(userId);
     })();
   }
 
@@ -217,6 +223,9 @@ export class Accounts {
     this.db.transaction(() => {
       this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, userId);
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      // A sign in that was started with the old password, and any reset link, end here too.
+      this.db.prepare('DELETE FROM email_codes WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(userId);
     })();
     this.limiter.clear(`password:${userId}`);
   }

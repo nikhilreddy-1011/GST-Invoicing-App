@@ -105,8 +105,11 @@ export const loginSchema = z.object({
 });
 
 export const recoverSchema = z.object({ login, recoveryCode: required('your recovery code', 60), newPassword });
-export const resetRequestSchema = z.object({ login });
-export const resetSchema = z.object({ challenge, code, newPassword });
+const token = z.string({ error: 'This link is not complete.' }).max(100);
+export const resetRequestSchema = z.object({ email: emailAddress });
+export const resetTokenSchema = z.object({ token });
+export const resetSchema = z.object({ token, newPassword });
+export const loginEmailSchema = z.object({ ticket: challenge, email: emailAddress });
 
 const currentPassword = z.string({ error: 'Enter your current password.' }).min(1, 'Enter your current password.').max(200);
 export const passwordSchema = z.object({ currentPassword, newPassword });

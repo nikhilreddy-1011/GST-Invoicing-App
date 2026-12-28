@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useAnimate } from 'motion/react';
-import { CircleCheck, Copy, KeyRound, LockKeyhole, Timer } from 'lucide-react';
+import { CircleCheck, Copy, KeyRound, LockKeyhole, MailCheck, Timer } from 'lucide-react';
 import { api } from '../api.js';
 import { useAction, useLock, useTitle } from '../hooks.js';
 import { REVEAL, SWAP } from '../motion.js';
@@ -15,16 +15,18 @@ const MODES = [
 ];
 
 /** Everything before the app itself: sign in, sign up, a forgotten password and confirming the email. */
-export function AccessPage({ session, onDone }) {
+export function AccessPage({ session, onDone, notice }) {
   const { hasAccounts, allowSignUp } = session;
   const [mode, setMode] = useState(hasAccounts || !allowSignUp ? 'sign-in' : 'sign-up');
   // Kept here, so a name typed under Sign in is still there under Sign up or Forgot password.
   const [login, setLogin] = useState('');
-  const [recoveryCode, setRecoveryCode] = useState(null);
+  // A new recovery code comes after sign up (then the app opens) or after a password reset (then sign in).
+  const [recovery, setRecovery] = useState(null);
+  const [message, setMessage] = useState(notice);
   // An account from before emails were needed is signed in, but cannot open its book yet.
   const needsEmail = Boolean(session.username) && !session.emailVerified;
   let step = mode;
-  if (recoveryCode) step = 'code';
+  if (recovery) step = 'code';
   else if (needsEmail) step = 'add-email';
 
   return (
@@ -37,11 +39,23 @@ export function AccessPage({ session, onDone }) {
           )}
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={step} {...SWAP}>
-              {step === 'sign-in' && <SignIn {...{ login, setLogin, onDone }} onForgot={() => setMode('recover')} />}
-              {step === 'sign-up' && <SignUp {...{ login, setLogin }} onCreated={setRecoveryCode} />}
-              {step === 'recover' && <Recover {...{ login, setLogin, onDone }} onRecovered={setRecoveryCode} onBack={() => setMode('sign-in')} />}
+              {step === 'sign-in' && <SignIn {...{ login, setLogin, onDone }} notice={message} onForgot={() => setMode('recover')} />}
+              {step === 'sign-up' && <SignUp {...{ login, setLogin }} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
+              {step === 'recover' && (
+                <Recover {...{ login, setLogin }} onRecovered={(code) => setRecovery({ code, signedIn: false })} onBack={() => setMode('sign-in')} />
+              )}
               {step === 'add-email' && <AddEmail session={session} onDone={onDone} />}
-              {step === 'code' && <SaveCode code={recoveryCode} onDone={onDone} />}
+              {step === 'code' && (
+                <SaveCode
+                  {...recovery}
+                  onDone={() => {
+                    if (recovery.signedIn) return onDone();
+                    setRecovery(null);
+                    setMode('sign-in');
+                    return setMessage('Password updated. Sign in with your new password.');
+                  }}
+                />
+              )}
             </motion.div>
           </AnimatePresence>
           <p className="access-foot">
@@ -54,7 +68,7 @@ export function AccessPage({ session, onDone }) {
   );
 }
 
-function Heading({ title, children }) {
+export function Heading({ title, children }) {
   return (
     <header className="access-heading">
       <h1>{title}</h1>
@@ -64,7 +78,7 @@ function Heading({ title, children }) {
 }
 
 /** A form that shakes for a moment when the server refuses it. */
-function AccessForm({ action, children }) {
+export function AccessForm({ action, children }) {
   const [scope, animate] = useAnimate();
   const { error } = action;
   useEffect(() => {
@@ -85,20 +99,50 @@ function AccessForm({ action, children }) {
   );
 }
 
-function SignIn({ login, setLogin, onDone, onForgot }) {
+function SignIn({ login, setLogin, onDone, onForgot, notice }) {
   useTitle('Sign in');
   const lock = useLock('password', login);
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
-  const signIn = useAction(async () => {
-    await lock.watch(() => api.post('/login', { login, password, remember }));
-    onDone();
-  });
+  // The server's answer after a correct password. There is no session yet.
+  const [next, setNext] = useState(null);
+  const signIn = useAction(async () => setNext(await lock.watch(() => api.post('/login', { login, password, remember }))));
   const fields = signIn.error?.fields ?? {};
+  const back = () => {
+    setNext(null);
+    setPassword('');
+  };
+
+  if (next?.step === 'code') {
+    return (
+      <>
+        <Heading title="Verify Your Email">Enter the code to finish signing in.</Heading>
+        <CodeForm
+          request={next}
+          email={next.email}
+          submitLabel="Verify & Sign In"
+          onConfirm={async (code) => {
+            await api.post('/login/verify', { challenge: next.challenge, code });
+            onDone();
+          }}
+        />
+        <button type="button" className="link access-back" onClick={back}>
+          Back
+        </button>
+      </>
+    );
+  }
+  if (next?.step === 'email') return <SignInEmail request={next} onSent={setNext} onBack={back} />;
 
   return (
     <AccessForm action={signIn}>
       <Heading title="Sign in to your account">Welcome back! Enter your details to continue.</Heading>
+      {notice && (
+        <p className="otp-success" role="status">
+          <CircleCheck aria-hidden="true" />
+          {notice}
+        </p>
+      )}
       <TextField
         label="Username or email"
         placeholder="name@company.com"
@@ -138,6 +182,41 @@ function SignIn({ login, setLogin, onDone, onForgot }) {
   );
 }
 
+/** For an account from before emails were needed: an address to send the sign-in code to. */
+function SignInEmail({ request, onSent, onBack }) {
+  const [email, setEmail] = useState(request.email);
+  const send = useAction(async () => onSent(await api.post('/login/email', { ticket: request.ticket, email })));
+  const fields = send.error?.fields ?? {};
+
+  return (
+    <>
+      <AccessForm action={send}>
+        <Heading title="Add your email">Your account needs a confirmed email address before you can sign in.</Heading>
+        <TextField
+          label="Email"
+          type="email"
+          placeholder="name@company.com"
+          value={email}
+          onChange={(value) => {
+            setEmail(value);
+            send.clearErrors(['email']);
+          }}
+          error={fields.email}
+          autoComplete="email"
+          autoFocus
+        />
+        {Object.keys(fields).length === 0 && <FormError error={send.error} />}
+        <SubmitButton busy={send.busy} busyLabel="Sending the code">
+          Send code
+        </SubmitButton>
+      </AccessForm>
+      <button type="button" className="link access-back" onClick={onBack}>
+        Back
+      </button>
+    </>
+  );
+}
+
 function SignUp({ login, setLogin, onCreated }) {
   useTitle('Sign up');
   const [form, setForm] = useState({ username: login.includes('@') ? '' : login, email: login.includes('@') ? login : '', password: '' });
@@ -153,15 +232,15 @@ function SignUp({ login, setLogin, onCreated }) {
   if (request) {
     return (
       <>
-        <Heading title="Confirm your email">Your account is created as soon as you enter the code.</Heading>
+        <Heading title="Verify Your Email">Your account is created as soon as you enter the code.</Heading>
         <CodeForm
           request={request}
-          sentTo={`We sent a code to ${form.email}.`}
-          submitLabel="Confirm and create account"
+          email={form.email}
+          submitLabel="Verify & Create Account"
           onConfirm={async (code) => onCreated((await api.post('/sign-up/confirm', { challenge: request.challenge, code })).recoveryCode)}
         />
         <button type="button" className="link access-back" onClick={() => setRequest(null)}>
-          Change the email or other details
+          Back
         </button>
       </>
     );
@@ -226,8 +305,8 @@ function AddEmail({ session, onDone }) {
       {request ? (
         <CodeForm
           request={request}
-          sentTo={`We sent a code to ${email}.`}
-          submitLabel="Confirm and open my book"
+          email={email}
+          submitLabel="Verify and open my book"
           onConfirm={async (code) => {
             await api.post('/email/confirm', { challenge: request.challenge, code });
             onDone();
@@ -274,11 +353,11 @@ function Choice({ checked, onChange, title, children }) {
 }
 
 const METHODS = [
-  { value: 'email', label: 'Email me a code' },
+  { value: 'email', label: 'Email me a link' },
   { value: 'recovery', label: 'Recovery code' },
 ];
 
-function Recover({ login, setLogin, onRecovered, onDone, onBack }) {
+function Recover({ login, setLogin, onRecovered, onBack }) {
   useTitle('Forgot password');
   const [method, setMethod] = useState('email');
   return (
@@ -287,7 +366,7 @@ function Recover({ login, setLogin, onRecovered, onDone, onBack }) {
       <Segmented label="How to show it" options={METHODS} value={method} onChange={setMethod} />
       <AnimatePresence mode="wait" initial={false}>
         <motion.div key={method} {...SWAP}>
-          {method === 'email' ? <ResetByEmail {...{ login, setLogin, onDone }} /> : <ResetByRecoveryCode {...{ login, setLogin, onRecovered }} />}
+          {method === 'email' ? <ResetByEmail login={login} /> : <ResetByRecoveryCode {...{ login, setLogin, onRecovered }} />}
         </motion.div>
       </AnimatePresence>
       <button type="button" className="link access-back" onClick={onBack}>
@@ -297,44 +376,41 @@ function Recover({ login, setLogin, onRecovered, onDone, onBack }) {
   );
 }
 
-function ResetByEmail({ login, setLogin, onDone }) {
-  const [request, setRequest] = useState(null);
-  const [newPassword, setNewPassword] = useState('');
-  const start = useAction(async () => setRequest(await api.post('/reset', { login })));
+function ResetByEmail({ login }) {
+  const [email, setEmail] = useState(login.includes('@') ? login : '');
+  const [sent, setSent] = useState(null);
+  const start = useAction(async () => setSent(await api.post('/reset', { email })));
+  const fields = start.error?.fields ?? {};
 
-  if (request) {
+  if (sent) {
     return (
-      <CodeForm
-        request={request}
-        sentTo="If this account exists, we sent a code to its email address."
-        submitLabel="Save new password"
-        onConfirm={async (code) => {
-          await api.post('/reset/confirm', { challenge: request.challenge, code, newPassword });
-          onDone();
-        }}
-      >
-        {({ fields, clearErrors }) => (
-          <NewPasswordField
-            label="New password"
-            value={newPassword}
-            onChange={(value) => {
-              setNewPassword(value);
-              clearErrors(['newPassword']);
-            }}
-            error={fields.newPassword}
-            person={{ username: login }}
-          />
-        )}
-      </CodeForm>
+      <div className="code-sent" role="status">
+        <MailCheck aria-hidden="true" />
+        <span>
+          <strong>Check Your Inbox.</strong> If an account uses {email}, we sent it a link to choose a new password. The link works for {sent.expiresInMinutes}{' '}
+          minutes. Look in the spam folder too.
+        </span>
+      </div>
     );
   }
-  const fields = start.error?.fields ?? {};
   return (
     <AccessForm action={start}>
-      <TextField label="Username or email" value={login} onChange={setLogin} error={fields.login} autoComplete="username" autoFocus />
+      <TextField
+        label="Email"
+        type="email"
+        placeholder="name@company.com"
+        value={email}
+        onChange={(value) => {
+          setEmail(value);
+          start.clearErrors(['email']);
+        }}
+        error={fields.email}
+        autoComplete="email"
+        autoFocus
+      />
       {Object.keys(fields).length === 0 && <FormError error={start.error} />}
       <SubmitButton busy={start.busy} busyLabel="Sending">
-        Send code
+        Send reset link
       </SubmitButton>
     </AccessForm>
   );
@@ -378,7 +454,7 @@ function ResetByRecoveryCode({ login, setLogin, onRecovered }) {
 }
 
 /** Shown once, straight after an account gets a new recovery code. */
-function SaveCode({ code, onDone }) {
+function SaveCode({ code, signedIn, onDone }) {
   useTitle('Your recovery code');
   return (
     <div>
@@ -387,7 +463,7 @@ function SaveCode({ code, onDone }) {
       </Heading>
       <RecoveryCode code={code} />
       <button type="button" className="button primary wide" onClick={onDone} autoFocus>
-        I saved it, open my book
+        {signedIn ? 'I saved it, open my book' : 'I saved it, go to sign in'}
       </button>
     </div>
   );
@@ -453,7 +529,7 @@ function AccessNotice({ lock, error }) {
   return <AnimatePresence mode="wait">{content}</AnimatePresence>;
 }
 
-function SubmitButton({ lock, busy, busyLabel, children }) {
+export function SubmitButton({ lock, busy, busyLabel, children }) {
   const locked = lock?.secondsLeft > 0;
   let label = children;
   if (locked) label = `Try again in ${clockTime(lock.secondsLeft)}`;

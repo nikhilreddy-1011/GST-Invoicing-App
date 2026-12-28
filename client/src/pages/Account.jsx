@@ -52,7 +52,7 @@ export function EmailForm() {
           <Dialog title="Confirm your new email" onClose={() => setRequest(null)}>
             <CodeForm
               request={request}
-              sentTo={`We sent a code to ${form.email}.`}
+              email={form.email}
               submitLabel="Confirm email"
               onConfirm={async (code) => {
                 await api.post('/email/confirm', { challenge: request.challenge, code });

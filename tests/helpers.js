@@ -91,12 +91,20 @@ export async function startApp({ today = TODAY, ...options } = {}) {
   };
 
   const lastCode = () => /^\d{6}$/m.exec(mails.at(-1).text)[0];
+  const lastResetToken = () => /reset-password\?token=([\w-]+)/.exec(mails.at(-1).text)[1];
 
   return {
     accounts,
     clock,
     mails,
     lastCode,
+    lastResetToken,
+    /** Both steps of signing in: the password, then the code from the email. */
+    async login(credentials, headers) {
+      const started = await send('POST', '/api/login', credentials);
+      if (started.status !== 202) return started;
+      return send('POST', '/api/login/verify', { challenge: started.body.challenge, code: lastCode() }, headers);
+    },
     /** Sign up and type in the code from the email. */
     async signUp(person) {
       const started = await send('POST', '/api/sign-up', person);

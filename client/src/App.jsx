@@ -24,6 +24,7 @@ import { Brand } from './components/Brand.jsx';
 import { Empty, Loaded, Skeleton } from './components/display.jsx';
 import { QuickSearch } from './components/QuickSearch.jsx';
 import { AccessPage } from './pages/Access.jsx';
+import { ResetPasswordPage } from './pages/ResetPassword.jsx';
 import { DashboardPage } from './pages/Dashboard.jsx';
 
 /** Loads the code of a screen only when it is first opened, so that the app itself starts faster. */
@@ -59,11 +60,27 @@ const MENU = [
 export function App() {
   const session = useLoad('/session');
   const { reload } = session;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
     window.addEventListener(SIGNED_OUT, reload);
     return () => window.removeEventListener(SIGNED_OUT, reload);
   }, [reload]);
+
+  // The link from the email works whether or not someone is signed in on this browser.
+  if (location.pathname === '/reset-password') {
+    return (
+      <ResetPasswordPage
+        onDone={(message) => {
+          setNotice(message ?? null);
+          navigate('/', { replace: true });
+          reload();
+        }}
+      />
+    );
+  }
 
   return (
     <Loaded state={session}>
@@ -75,7 +92,14 @@ export function App() {
             </motion.div>
           ) : (
             <motion.div key="access" {...SCREEN}>
-              <AccessPage session={user} onDone={reload} />
+              <AccessPage
+                session={user}
+                notice={notice}
+                onDone={() => {
+                  setNotice(null);
+                  reload();
+                }}
+              />
             </motion.div>
           )}
         </AnimatePresence>

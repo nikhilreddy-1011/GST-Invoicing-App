@@ -40,10 +40,16 @@ Choose **Sign up**. Enter a username, your email and a password of at least 10 c
 
 To change your mind later, sign up again with another username. Each account has its own private book: nobody sees the invoices of another account.
 
-The app now asks for a 6-digit code to confirm your email. Until you [set up email](#send-real-email), the app cannot send it. Instead, the code appears where the app runs:
+The app asks for a 6-digit code to confirm your email, and again **at every sign in**. A code works for 5 minutes and only once. Until you [set up email](#send-real-email), the app cannot send it. Outside production, the code appears where the app runs:
 
-- With Docker: run `docker compose logs app` and look for `The code for`.
-- Without Docker: look in the terminal window.
+- Without Docker: look in the terminal window for `The code for`.
+- With Docker: the image runs in production mode, which never prints codes. Set up email first.
+
+### Testing on your own computer
+
+Put `NODE_ENV=development` in `.env` and start the app again. Signing in at `http://localhost:3000` then needs no email: the code is `123456`. Creating an account still uses a real code.
+
+The test code works only when all of these are true: `NODE_ENV=development`, the request comes straight from this computer to a `localhost` address, and the app is not set up as hosted (`TRUST_PROXY`, `VERCEL` or `RENDER`). Never set `NODE_ENV=development` on a server.
 
 The account is created when you enter the code. The app then shows a **recovery code**. Save it. It lets you choose a new password if you cannot open your email.
 
@@ -92,6 +98,10 @@ All settings are optional. Copy `.env.example` to `.env`, change it, and start t
 |---|---|---|
 | `PORT` | `3000` | Port the app opens on |
 | `DATA_DIR` | `data` | Folder for the database (without Docker only) |
+| `RESEND_API_KEY` | not set | Send all email with [Resend](https://resend.com/). Keep it secret |
+| `MAIL_DOMAIN` | `gstinvoice.learniq.study` | Resend only: senders are `auth@`, `login@`, `security@` and `billing@` this domain |
+| `APP_URL` | `http://localhost:3000` | Start of the password reset link. Needed on a server, with `https://` |
+| `NODE_ENV` | not set | `development` allows the test code on your own computer. `production` never prints codes |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | not set, port `587` | The mail server that sends codes and invoices |
 | `MAIL_FROM` | not set | The sender, for example `GST Invoicing <billing@example.com>`. Needed with `SMTP_HOST` |
 | `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | not set | Create the first account at first start instead of with **Sign up**. This email counts as confirmed |
@@ -101,7 +111,14 @@ All settings are optional. Copy `.env.example` to `.env`, change it, and start t
 
 ### Send real email
 
-With a mail server, the app sends the codes, and **Send** on an invoice can email the PDF. Your email provider lists its SMTP server and how to get a password for apps. For Gmail, for example, the host is `smtp.gmail.com`, and you need an app password instead of your normal one.
+With Resend, verify your domain at [resend.com](https://resend.com/), create an API key and add to `.env`:
+
+```
+RESEND_API_KEY=your_resend_api_key
+MAIL_DOMAIN=gstinvoice.learniq.study
+```
+
+A mail server (SMTP) works too, and is used when there is no Resend key:
 
 ```
 SMTP_HOST=smtp.example.com
@@ -119,11 +136,15 @@ The app listens only on your own computer. To share it, put it behind a proxy th
 
 ### Host it
 
-Any service that runs a Dockerfile works. Set `TRUST_PROXY=true` and the email settings. Without them nobody can sign up there, because the app does not show codes on a hosted server. Some free services block mail; then set `ADMIN_USERNAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` to have an account ready. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`. Without one, the service deletes all invoices at each restart; that is acceptable only for a demo with `LOAD_SAMPLE_DATA=true`.
+Any service that runs a Dockerfile works. Set `TRUST_PROXY=true`, `NODE_ENV=production`, `APP_URL` and the email settings. Without them nobody can sign up or sign in there, because the app does not show codes on a hosted server. Some free services block SMTP; Resend is not affected, because it sends over HTTPS. Serverless services such as Vercel are not suitable: they do not keep the database files. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`. Without one, the service deletes all invoices at each restart; that is acceptable only for a demo with `LOAD_SAMPLE_DATA=true`.
+
+To put the pages on Vercel and the server on Render, follow [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Update
 
 Download a backup first. Then put the new release in place of the old files and run the install command again. Docker keeps the data in a volume. Without Docker, keep the `data` folder and stop the app before you update.
+
+From 1.2.0: every sign in now needs an emailed code, so set up email before you update a server.
 
 From 1.1.0 or 1.0.0: accounts now need a confirmed email. The app asks for it at the next sign-in. Your invoices are not changed.
 
@@ -138,10 +159,10 @@ From 1.0.0: your login and invoices are moved to an account with the same userna
 | "The screens are not built yet" | Run `npm run build` |
 | `npm run setup` fails | Check that `node -v` shows 22.9 or newer and that the internet connection works, then run it again. Use this command and not `npm install`, which can try to compile the database library |
 | "Too many wrong attempts" | After five wrong passwords the login is locked for 10 minutes. The message disappears by itself. **Forgot password?** works during the lock |
-| The code does not arrive | Look in the spam folder. If email is not set up, the code is in the terminal or in `docker compose logs app`. A code works for 10 minutes |
+| The code does not arrive | Look in the spam folder. If email is not set up, the code is in the terminal or in `docker compose logs app`. A code works for 5 minutes |
 | "This server cannot send email yet" | Fill in the [email settings](#send-real-email) |
 | "Your books are locked until …" | Unlock the month under **GST summary**, or use a later date |
-| Forgotten password | Choose **Forgot password?**, then a code by email or your recovery code |
+| Forgotten password | Choose **Forgot password?**, then a link by email (works 15 minutes, once) or your recovery code. Then sign in as usual |
 | Forgotten password, no email and no recovery code | On the computer that runs the app: `npm run reset-password -- USERNAME`, or with Docker `docker compose exec app node scripts/reset-password.js USERNAME`. It prints a temporary password |
 | "Something went wrong on the server" | Find the reference from the message in the log: `docker compose logs app`, or the terminal where the app runs |
 | Restored the wrong backup | The data from before each restore is in the `before-restore` folder inside `data/books/` and the number of your account. The last five copies are kept |
