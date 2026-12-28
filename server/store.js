@@ -6,11 +6,11 @@ import { migrate, readSql, VERSION_TABLE } from './migrate.js';
 
 const SCHEMA = readSql('./schema.sql');
 const VERSION_3 = readSql('./migrations/book-3.sql');
-const NEWEST = 3;
+export const BOOK_VERSION = 3;
 export const BOOK_FILE = 'gst-invoicing.db';
 const SAFETY_COPIES_KEPT = 5;
 
-const STEPS = {
+export const BOOK_STEPS = {
   0: async (db) => {
     await db.exec(SCHEMA);
     return 2;
@@ -26,10 +26,11 @@ const STEPS = {
   },
 };
 
-async function open(file) {
+/** A SQLite book at the newest version. `:memory:` gives an empty one to work with. */
+export async function openBook(file) {
   const db = new SqliteDatabase(file);
   try {
-    await migrate(db, STEPS, NEWEST);
+    await migrate(db, BOOK_STEPS, BOOK_VERSION);
   } catch (error) {
     await db.close();
     throw error;
@@ -41,7 +42,7 @@ async function open(file) {
 const structureOf = async (db) =>
   JSON.stringify(await db.all("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> ? ORDER BY type, name", [VERSION_TABLE]));
 
-const emptyBook = await open(':memory:');
+const emptyBook = await openBook(':memory:');
 const EXPECTED_STRUCTURE = await structureOf(emptyBook);
 await emptyBook.close();
 
@@ -53,7 +54,7 @@ export class Store {
   static async open(dataDir) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const file = path.join(dataDir, BOOK_FILE);
-    return new Store(dataDir, file, await open(file));
+    return new Store(dataDir, file, await openBook(file));
   }
 
   constructor(dataDir, file, db) {
@@ -129,9 +130,9 @@ async function checkBackup(file) {
     // The file's own number decides. A version table that it brought along is not trusted.
     await candidate.exec(`DROP TABLE IF EXISTS ${VERSION_TABLE}`);
     const { user_version: version } = await candidate.get('PRAGMA user_version');
-    if (version > NEWEST) throw invalid('This backup is from a newer version of the app and cannot be restored here.');
+    if (version > BOOK_VERSION) throw invalid('This backup is from a newer version of the app and cannot be restored here.');
     if (version < 1) throw invalid(wrongFile);
-    await migrate(candidate, STEPS, NEWEST, { copy: false });
+    await migrate(candidate, BOOK_STEPS, BOOK_VERSION, { copy: false });
     if ((await structureOf(candidate)) !== EXPECTED_STRUCTURE) {
       throw invalid('This backup was changed outside the app, so it cannot be trusted. Choose another one.');
     }

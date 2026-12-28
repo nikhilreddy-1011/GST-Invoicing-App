@@ -72,15 +72,18 @@ export async function getCreditNote(db, id, today) {
   });
 }
 
-/** What earlier credit notes already took from an invoice line. */
-async function alreadyCredited(db, invoiceLineId) {
-  return await db.get(
-    `SELECT COALESCE(SUM(cl.qty_milli), 0) AS qtyMilli, COALESCE(SUM(cl.taxable), 0) AS taxable,
-         COALESCE(SUM(cl.cgst), 0) AS cgst, COALESCE(SUM(cl.sgst), 0) AS sgst, COALESCE(SUM(cl.igst), 0) AS igst
+const NOTHING_CREDITED = { qtyMilli: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+
+/** What earlier credit notes already took from each line of an invoice. One query for all lines. */
+async function alreadyCredited(db, invoiceId) {
+  const rows = await db.all(
+    `SELECT cl.invoice_line_id AS lineId, SUM(cl.qty_milli) AS qtyMilli, SUM(cl.taxable) AS taxable,
+         SUM(cl.cgst) AS cgst, SUM(cl.sgst) AS sgst, SUM(cl.igst) AS igst
        FROM credit_note_lines cl JOIN credit_notes c ON c.id = cl.credit_note_id
-       WHERE cl.invoice_line_id = ? AND c.status = 'issued'`,
-    [invoiceLineId],
+       WHERE c.invoice_id = ? AND c.status = 'issued' GROUP BY cl.invoice_line_id`,
+    [invoiceId],
   );
+  return new Map(rows.map(({ lineId, ...amounts }) => [lineId, amounts]));
 }
 
 /**
@@ -111,10 +114,11 @@ export async function createCreditNote(db, input, today) {
     }
 
     const lines = [];
+    const creditedByLine = await alreadyCredited(tx, invoice.id);
     for (const [index, entry] of input.lines.entries()) {
       const line = invoice.lines.find((candidate) => candidate.id === entry.invoiceLineId);
       if (!line) throw invalid('One of the items is not on this invoice.');
-      const credited = await alreadyCredited(tx, line.id);
+      const credited = creditedByLine.get(line.id) ?? NOTHING_CREDITED;
       const available = line.qtyMilli - credited.qtyMilli;
       if (entry.qtyMilli > available) {
         throw invalidField(`lines.${index}.qtyMilli`, `Only ${formatQuantity(available)} of ${line.description} can still be credited.`);
@@ -152,7 +156,7 @@ export async function createCreditNote(db, input, today) {
     );
     const insertLineSql = `INSERT INTO credit_note_lines (credit_note_id, invoice_line_id, qty_milli, taxable, cgst, sgst, igst, total)
        VALUES (@creditNoteId, @invoiceLineId, @qtyMilli, @taxable, @cgst, @sgst, @igst, @total)`;
-    for (const line of lines) await tx.run(insertLineSql, { ...line, creditNoteId });
+    await tx.batch(lines.map((line) => ({ sql: insertLineSql, params: { ...line, creditNoteId } })));
     await record(tx, 'Credit note created', number, `For ${invoice.number}, ${formatRupees(sum('total') + roundOff)}. ${input.reason}`);
     return await getCreditNote(tx, creditNoteId, today);
   });

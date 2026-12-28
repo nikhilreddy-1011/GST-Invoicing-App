@@ -70,6 +70,22 @@ class Transaction {
     return this.#query('run', sql, params);
   }
 
+  /** Many writes, sent together where the driver can, so that a far away database answers once. */
+  async batch(statements) {
+    const prepared = statements.map(({ sql, params }) => ({ sql, args: prepareArguments(sql, params) }));
+    if (!prepared.length) return [];
+    return this.#track(async () => {
+      try {
+        if (this.#connection.batch) return await this.#connection.batch(prepared);
+        const results = [];
+        for (const { sql, args } of prepared) results.push(await this.#connection.query('run', sql, args));
+        return results;
+      } catch (error) {
+        throw normalizeError(error);
+      }
+    });
+  }
+
   async exec(script) {
     return this.#track(async () => {
       try {
@@ -175,11 +191,7 @@ export class Database {
 
   /** Several statements that succeed or fail together. */
   async batch(statements, mode = 'write') {
-    return this.transaction(async (tx) => {
-      const results = [];
-      for (const { sql, params } of statements) results.push(await tx.run(sql, params));
-      return results;
-    }, mode);
+    return this.transaction((tx) => tx.batch(statements), mode);
   }
 
   /**

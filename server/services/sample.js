@@ -1,3 +1,4 @@
+import { openBook } from '../store.js';
 import { addDays, addMonths } from '../../shared/dates.js';
 import { gstinCheckCharacter } from '../../shared/gst.js';
 import { saveBusiness } from './business.js';
@@ -306,6 +307,47 @@ const THIS_MONTH = [
 
 /** Fill an empty database with a sample business, three earlier months and the current one. */
 export async function loadSampleData(db, today) {
+  // Turso ends a transaction after a few seconds, too soon for about a thousand statements.
+  // So the sample is built on this computer and sent in one go.
+  if (db.kind === 'turso') return await copySample(db, today);
+  await fillSample(db, today);
+}
+
+/** Parents before children, so that every reference already exists. */
+const TABLES = [
+  'business',
+  'customers',
+  'items',
+  'counters',
+  'invoices',
+  'invoice_lines',
+  'quotations',
+  'quotation_lines',
+  'payments',
+  'credit_notes',
+  'credit_note_lines',
+  'activity',
+];
+
+/** All or nothing, with the same ids and numbers. Refused by the database if it already holds them. */
+async function copySample(db, today) {
+  const scratch = await openBook(':memory:');
+  try {
+    await fillSample(scratch, today);
+    const statements = [];
+    for (const table of TABLES) {
+      for (const row of await scratch.all(`SELECT * FROM ${table}`)) {
+        const columns = Object.keys(row);
+        statements.push({ sql: `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, params: Object.values(row) });
+      }
+    }
+    await db.batch(statements);
+  } finally {
+    await scratch.close();
+  }
+}
+
+async function fillSample(db, today) {
   await db.transaction(async (tx) => {
     await saveBusiness(tx, BUSINESS);
     // One at a time, in this order: the ids and document numbers depend on it.

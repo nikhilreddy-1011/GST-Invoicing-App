@@ -10,7 +10,7 @@ const BUSY = /SQLITE_(BUSY|LOCKED)/;
  * The original error object is kept, so its message and stack are not lost.
  */
 export function normalizeError(error) {
-  if (!(error instanceof Error) || error instanceof DbUsageError) return error;
+  if (!(error instanceof Error) || error instanceof DbUsageError || error.kind === 'network') return error;
   const code = String(error.extendedCode ?? error.code ?? '');
   if (code && code !== error.code) Object.defineProperty(error, 'code', { value: code, writable: true, configurable: true });
   error.kind = code.startsWith('SQLITE_CONSTRAINT') ? 'constraint' : BUSY.test(code) ? 'busy' : code.startsWith('SQLITE') ? 'database' : 'other';

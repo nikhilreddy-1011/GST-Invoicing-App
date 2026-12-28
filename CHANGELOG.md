@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (Turso migration, not yet deployed)
+
+- The database is used through one asynchronous interface. The app still runs on local SQLite files.
+- The schema version is kept in a `_schema_version` table. Files from 1.3.0 are copied to `before-migration/` once, before the table is added.
+- Fixed: requests arriving at the same moment could save two payments of the full balance, both pay and cancel an invoice, cancel a credit note twice, change a quotation that had just become an invoice, create two customers with one GSTIN, use one emailed code or recovery code twice, or send two codes for one resend.
+- Added a Turso adapter and `scripts/turso-cloud-check.js`. The app does not use Turso yet.
+
 ## 1.3.0
 
 - Every sign in needs a 6-digit code sent by email. No session exists before it

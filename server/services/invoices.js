@@ -182,7 +182,7 @@ export async function createInvoice(db, input, today) {
          @invoiceId, @position, @itemId, @description, @hsnSac, @unit, @qtyMilli, @pricePaise, @discountType,
          @discountValue, @rateBp, @gross, @discount, @taxable, @cgst, @sgst, @igst, @total
        )`;
-    for (const [index, line] of invoice.lines.entries()) await tx.run(insertLineSql, { ...line, invoiceId, position: index + 1 });
+    await tx.batch(invoice.lines.map((line, index) => ({ sql: insertLineSql, params: { ...line, invoiceId, position: index + 1 } })));
     if (input.quotationId) await markInvoiced(tx, input.quotationId, invoiceId);
     await record(tx, 'Invoice created', number, `${customer.name}, ${formatRupees(invoice.total)}`);
     return await getInvoice(tx, invoiceId, today);

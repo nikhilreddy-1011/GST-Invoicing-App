@@ -107,7 +107,7 @@ async function saveLines(db, quotationId, lines) {
        @quotationId, @position, @itemId, @description, @hsnSac, @unit, @qtyMilli, @pricePaise, @discountType,
        @discountValue, @rateBp, @gross, @discount, @taxable, @cgst, @sgst, @igst, @total
      )`;
-  for (const [index, line] of lines.entries()) await db.run(insertSql, { ...line, quotationId, position: index + 1 });
+  await db.batch(lines.map((line, index) => ({ sql: insertSql, params: { ...line, quotationId, position: index + 1 } })));
 }
 
 export async function createQuotation(db, input, today) {
