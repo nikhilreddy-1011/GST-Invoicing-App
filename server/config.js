@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
+import { readRecoveryKey } from './recovery/keys.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -33,17 +34,40 @@ export function loadConfig(env = process.env) {
   if (env.SMTP_HOST && !env.RESEND_API_KEY && !env.MAIL_FROM) throw new Error('Set MAIL_FROM to the address that emails come from.');
   const hosted = env.TRUST_PROXY === 'true' || Boolean(env.VERCEL || env.RENDER);
   const production = env.NODE_ENV === 'production';
-  const dataDir = path.resolve(ROOT, env.DATA_DIR || 'data');
+  const driver = env.DB_DRIVER || 'sqlite';
+  if (!['sqlite', 'turso'].includes(driver)) throw new Error('DB_DRIVER must be sqlite or turso.');
+  const cloud = driver === 'turso';
+  if (cloud && !(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN && env.TURSO_TOKEN_KEY)) {
+    throw new Error('With DB_DRIVER=turso set TURSO_DATABASE_URL, TURSO_AUTH_TOKEN and TURSO_TOKEN_KEY.');
+  }
+  if (cloud && !(env.TURSO_JOURNAL_URL && env.TURSO_JOURNAL_TOKEN && env.RECOVERY_KEY)) {
+    throw new Error('With DB_DRIVER=turso set TURSO_JOURNAL_URL, TURSO_JOURNAL_TOKEN and RECOVERY_KEY. See docs/RECOVERY.md.');
+  }
+  // Render runs Linux, so its setting is read as a Linux path on every computer. Then the check
+  // below gives the same answer when it is tested on Windows.
+  const renderDir = env.DATA_DIR?.startsWith('/') ? path.posix.resolve(env.DATA_DIR) : '';
   // Render forgets every file outside its disk at each deploy, so refuse to put the books there.
-  if (env.RENDER && !dataDir.startsWith('/var/data/')) {
+  if (env.RENDER && !cloud && !renderDir.startsWith('/var/data/')) {
     throw new Error('On Render, attach a disk at /var/data and set DATA_DIR=/var/data/gst-invoicing.');
   }
+  const dataDir = env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
   const proxyHops = Number(env.PROXY_HOPS || 1);
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smtpPort = Number(env.SMTP_PORT || 587);
   return {
     port,
     dataDir,
+    // null keeps the books in local files.
+    turso: cloud
+      ? {
+          url: env.TURSO_DATABASE_URL,
+          authToken: env.TURSO_AUTH_TOKEN,
+          tokenKey: env.TURSO_TOKEN_KEY,
+          journal: { url: env.TURSO_JOURNAL_URL, authToken: env.TURSO_JOURNAL_TOKEN },
+        }
+      : null,
+    // Signs the safety journal and encrypts backups. Without it local books work as before.
+    recovery: env.RECOVERY_KEY ? { key: readRecoveryKey(env.RECOVERY_KEY), email: env.RECOVERY_EMAIL || null } : null,
     // How many proxies stand in front of the app, or false for none.
     trustProxy: env.TRUST_PROXY === 'true' && proxyHops,
     logClientIp: env.LOG_CLIENT_IP === 'true',

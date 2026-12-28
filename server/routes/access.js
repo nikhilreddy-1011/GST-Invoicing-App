@@ -22,10 +22,10 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   const perConnection = new AttemptLimiter(accounts.db, { max: 30, lockMs: HOUR_MS, now });
 
   /** Keeps the app from being used to flood someone's mailbox. */
-  const countEmail = (req, email, purpose) => {
-    perConnection.reserve(`mail-from:${req.ip}`, 'Too many emails from this connection.');
+  const countEmail = async (req, email, purpose) => {
+    await perConnection.reserve(`mail-from:${req.ip}`, 'Too many emails from this connection.');
     const limiter = purpose === 'login' ? signInsPerAddress : perAddress;
-    limiter.reserve(`mail-${purpose}:${email.toLowerCase()}`, 'Too many emails to this address.');
+    await limiter.reserve(`mail-${purpose}:${email.toLowerCase()}`, 'Too many emails to this address.');
   };
 
   const isDevelopment = (req) => localTestCode && isLocalRequest(req);
@@ -35,19 +35,19 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     const fixedCode = isDevelopment(req) ? LOCAL_TEST_CODE : undefined;
     if (!fixedCode) {
       if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet, so nobody can sign in. Ask the person who runs it.');
-      countEmail(req, email, 'login');
+      await countEmail(req, email, 'login');
     }
     const challenge = await codes.start({ purpose: 'login', email, userId, payload, fixedCode });
     return { step: 'code', email, ...challenge };
   };
 
-  app.get('/api/session', (req, res) => {
-    const user = accounts.user(sessionUserId(accounts.db, req));
+  app.get('/api/session', async (req, res) => {
+    const user = await accounts.user(await sessionUserId(accounts.db, req));
     res.json({
       username: user?.username ?? null,
       email: user?.email ?? '',
       emailVerified: user?.emailVerified ?? false,
-      hasAccounts: accounts.any(),
+      hasAccounts: await accounts.any(),
       allowSignUp: allowSignUp && mailer.usable,
       sendsEmail: mailer.sends,
     });
@@ -56,17 +56,32 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   app.post('/api/sign-up', async (req, res) => {
     if (!allowSignUp) throw new AppError(403, 'New accounts are switched off on this server.');
     const { username, email, password, loadSample } = v.parse(v.signUpSchema, req.body);
-    accounts.checkIsFree({ username, email });
-    countEmail(req, email, 'sign-up');
+    await accounts.checkIsFree({ username, email });
+    await countEmail(req, email, 'sign-up');
     const payload = { username, passwordHash: await hashPassword(password), loadSample };
-    res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
+    // With a pool of databases, one is held before any code is sent. With none free, nothing is sent.
+    await accounts.pool?.reserve(email);
+    try {
+      res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
+    } catch (error) {
+      await accounts.pool?.release(email);
+      throw error;
+    }
   });
-  app.post('/api/sign-up/confirm', (req, res) => {
+  app.post('/api/sign-up/confirm', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
-    const { email, payload } = codes.redeem(input.challenge, 'sign-up', input.code);
-    const { userId, recoveryCode } = accounts.create({ ...payload, email });
-    if (payload.loadSample) loadSampleData(accounts.book(userId).db, clock());
-    startSession(accounts.db, userId, req, res);
+    const { email, payload } = await codes.redeem(input.challenge, 'sign-up', input.code);
+    const { userId, recoveryCode } = await accounts.create({ ...payload, email });
+    if (payload.loadSample) {
+      try {
+        await loadSampleData((await accounts.book(userId)).db, clock());
+      } catch (error) {
+        // The account exists, so its owner must still get the recovery code.
+        if (!accounts.remote) throw error;
+        logger.warn('The sample data was not loaded', { userId });
+      }
+    }
+    await startSession(accounts.db, userId, req, res);
     logger.info('Account created', { userId, sampleData: payload.loadSample });
     res.status(201).json({ username: payload.username, recoveryCode });
   });
@@ -74,7 +89,11 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     const { challenge } = v.parse(v.resendSchema, req.body);
     res.json(
       await codes.resend(challenge, {
-        beforeSending: (email, purpose) => countEmail(req, email, purpose),
+        beforeSending: async (email, purpose) => {
+          // Holds the database for longer, or takes one again if the time ran out.
+          if (purpose === 'sign-up') await accounts.pool?.reserve(email);
+          await countEmail(req, email, purpose);
+        },
         isDevelopment: isDevelopment(req),
       }),
     );
@@ -84,33 +103,33 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   app.post('/api/login', async (req, res) => {
     const input = v.parse(v.loginSchema, req.body);
     const userId = await accounts.checkLogin(input);
-    const user = accounts.user(userId);
+    const user = await accounts.user(userId);
     const payload = { remember: input.remember };
     if (!user.emailVerified) {
       // An account from before emails were needed: it has to prove an address first.
-      const { id } = codes.create({ purpose: 'login-email', email: `account:${userId}`, userId, payload });
+      const { id } = await codes.create({ purpose: 'login-email', email: `account:${userId}`, userId, payload });
       return res.status(202).json({ step: 'email', ticket: id, email: user.email });
     }
     return res.status(202).json(await sendSignInCode(req, { userId, email: user.email, payload }));
   });
   app.post('/api/login/email', async (req, res) => {
     const { ticket, email } = v.parse(v.loginEmailSchema, req.body);
-    const pending = codes.find(ticket, 'login-email');
+    const pending = await codes.find(ticket, 'login-email');
     if (!pending) throw new AppError(410, 'This sign in has expired. Start again.');
-    accounts.checkIsFree({ email }, pending.userId);
+    await accounts.checkIsFree({ email }, pending.userId);
     res.status(202).json(await sendSignInCode(req, { userId: pending.userId, email, payload: { ...pending.payload, confirmEmail: true } }));
   });
   // Step two: the code from the email.
-  app.post('/api/login/verify', (req, res) => {
+  app.post('/api/login/verify', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
     // A request made with the test code works only where the test code works.
-    if (codes.find(input.challenge, 'login')?.payload.development && !isDevelopment(req)) {
+    if ((await codes.find(input.challenge, 'login'))?.payload.development && !isDevelopment(req)) {
       throw invalidField('code', 'This code is not correct. Check it and try again.');
     }
-    const { email, userId, payload } = codes.redeem(input.challenge, 'login', input.code);
-    if (payload.confirmEmail) accounts.confirmEmail(userId, email);
-    startSession(accounts.db, userId, req, res, { remember: payload.remember });
-    res.json({ username: accounts.user(userId).username });
+    const { email, userId, payload } = await codes.redeem(input.challenge, 'login', input.code);
+    if (payload.confirmEmail) await accounts.confirmEmail(userId, email);
+    await startSession(accounts.db, userId, req, res, { remember: payload.remember });
+    res.json({ username: (await accounts.user(userId)).username });
   });
 
   // The recovery code sets a new password. Signing in afterwards still needs an emailed code.
@@ -123,20 +142,20 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   });
 
   // The answer is the same whether the account exists or not, and does not wait for the email.
-  app.post('/api/reset', (req, res) => {
+  app.post('/api/reset', async (req, res) => {
     const { email } = v.parse(v.resetRequestSchema, req.body);
     if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet. Use your recovery code.');
-    perConnection.reserve(`mail-from:${req.ip}`, 'Too many requests from this connection.');
-    const user = accounts.find(email);
-    if (user?.email_verified_at && isWithinResetLimit(user)) {
-      const link = `${appUrl}/reset-password?token=${resets.create(user.id)}`;
+    await perConnection.reserve(`mail-from:${req.ip}`, 'Too many requests from this connection.');
+    const user = await accounts.find(email);
+    if (user?.email_verified_at && (await isWithinResetLimit(user))) {
+      const link = `${appUrl}/reset-password?token=${await resets.create(user.id)}`;
       mailer.sendResetLink(user.email, link).catch(() => logger.warn('A reset link was not sent', { userId: user.id }));
     }
     res.status(202).json({ expiresInMinutes: RESET_MINUTES });
   });
-  const isWithinResetLimit = (user) => {
+  const isWithinResetLimit = async (user) => {
     try {
-      perAddress.reserve(`mail-reset:${user.email.toLowerCase()}`, '');
+      await perAddress.reserve(`mail-reset:${user.email.toLowerCase()}`, '');
       return true;
     } catch {
       logger.warn('Too many reset links were asked for', { userId: user.id });
@@ -145,19 +164,19 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   };
 
   const LINK_ENDED = 'This link has expired or was already used. Ask for a new one.';
-  app.post('/api/reset/check', (req, res) => {
+  app.post('/api/reset/check', async (req, res) => {
     const { token } = v.parse(v.resetTokenSchema, req.body);
-    if (!resets.userId(token)) throw new AppError(410, LINK_ENDED);
+    if (!(await resets.userId(token))) throw new AppError(410, LINK_ENDED);
     res.status(204).end();
   });
   app.post('/api/reset/confirm', async (req, res) => {
     const input = v.parse(v.resetSchema, req.body);
-    const userId = resets.userId(input.token);
+    const userId = await resets.userId(input.token);
     if (!userId) throw new AppError(410, LINK_ENDED);
-    const user = accounts.user(userId);
+    const user = await accounts.user(userId);
     // A password that breaks the rules does not use up the link.
     v.checkNewPassword(input.newPassword, user);
-    if (!resets.consume(input.token)) throw new AppError(410, LINK_ENDED);
+    if (!(await resets.consume(input.token))) throw new AppError(410, LINK_ENDED);
     await accounts.setPassword(userId, input.newPassword);
     logger.info('Password reset by email', { userId });
     tellOwner(mailer, user, 'Your password was changed', 'The password of your GST Invoicing account was changed with a link sent to this email address.');
@@ -175,8 +194,8 @@ function tellOwner(mailer, user, subject, text) {
 
 /** Routes for the signed-in user's own account. They also work while the email is not confirmed yet. */
 export function addAccountRoutes(app, { accounts, mailer, logger }, { codes, countEmail }) {
-  app.post('/api/logout', (req, res) => {
-    endSession(accounts.db, req, res);
+  app.post('/api/logout', async (req, res) => {
+    await endSession(accounts.db, req, res);
     res.status(204).end();
   });
 
@@ -184,14 +203,14 @@ export function addAccountRoutes(app, { accounts, mailer, logger }, { codes, cou
     const { email, currentPassword } = v.parse(v.emailSchema, req.body);
     // The first address comes straight after signing in. Changing a confirmed one needs the password.
     if (req.user.emailVerified) await accounts.confirmPassword(req.user.id, currentPassword);
-    accounts.checkIsFree({ email }, req.user.id);
-    countEmail(req, email, 'change-email');
+    await accounts.checkIsFree({ email }, req.user.id);
+    await countEmail(req, email, 'change-email');
     res.status(202).json(await codes.start({ purpose: 'change-email', email, userId: req.user.id }));
   });
-  app.post('/api/email/confirm', (req, res) => {
+  app.post('/api/email/confirm', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
-    const { email } = codes.redeem(input.challenge, 'change-email', input.code, req.user.id);
-    accounts.confirmEmail(req.user.id, email);
+    const { email } = await codes.redeem(input.challenge, 'change-email', input.code, req.user.id);
+    await accounts.confirmEmail(req.user.id, email);
     logger.info('Email confirmed', { userId: req.user.id });
     tellOwner(mailer, req.user, 'Your email address was changed', 'Your GST Invoicing account now uses another email address.');
     res.status(204).end();
@@ -201,7 +220,7 @@ export function addAccountRoutes(app, { accounts, mailer, logger }, { codes, cou
     const input = v.parse(v.passwordSchema, req.body);
     v.checkNewPassword(input.newPassword, req.user);
     await accounts.changePassword(req.user.id, input);
-    startSession(accounts.db, req.user.id, req, res);
+    await startSession(accounts.db, req.user.id, req, res);
     tellOwner(mailer, req.user, 'Your password was changed', 'The password of your GST Invoicing account was changed in Settings.');
     res.status(204).end();
   });
@@ -210,13 +229,13 @@ export function addAccountRoutes(app, { accounts, mailer, logger }, { codes, cou
     res.json({ recoveryCode: await accounts.renewRecoveryCode(req.user.id, currentPassword) });
   });
 
-  app.get('/api/sessions', (req, res) => res.json(listSessions(accounts.db, req.user.id, req)));
-  app.post('/api/sessions/end-others', (req, res) => res.json({ ended: endOtherSessions(accounts.db, req.user.id, req) }));
+  app.get('/api/sessions', async (req, res) => res.json(await listSessions(accounts.db, req.user.id, req)));
+  app.post('/api/sessions/end-others', async (req, res) => res.json({ ended: await endOtherSessions(accounts.db, req.user.id, req) }));
 
   app.delete('/api/account', async (req, res) => {
     const { currentPassword } = v.parse(v.confirmSchema, req.body);
     await accounts.remove(req.user.id, currentPassword);
-    endSession(accounts.db, req, res);
+    await endSession(accounts.db, req, res);
     logger.info('Account deleted', { userId: req.user.id });
     tellOwner(mailer, req.user, 'Your account was deleted', 'Your GST Invoicing account and all its data were deleted.');
     res.status(204).end();

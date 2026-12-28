@@ -11,23 +11,28 @@ export class PasswordResets {
     this.now = now;
   }
 
-  create(userId) {
+  async create(userId) {
     const token = randomBytes(32).toString('base64url');
-    this.db.prepare('DELETE FROM password_resets WHERE expires_at <= ?').run(this.now());
-    this.db
-      .prepare('INSERT OR REPLACE INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-      .run(hashToken(token), userId, this.now() + RESET_MINUTES * 60 * 1000);
+    await this.db.transaction(async (tx) => {
+      await tx.run('DELETE FROM password_resets WHERE expires_at <= ?', [this.now()]);
+      await tx.run('INSERT OR REPLACE INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)', [
+        hashToken(token),
+        userId,
+        this.now() + RESET_MINUTES * 60 * 1000,
+      ]);
+    });
     return token;
   }
 
   /** The account a link belongs to, or null if it is wrong, old or already used. */
-  userId(token) {
-    const row = this.db.prepare('SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > ?').get(hashToken(token), this.now());
+  async userId(token) {
+    const row = await this.db.get('SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > ?', [hashToken(token), this.now()]);
     return row?.user_id ?? null;
   }
 
   /** Use up a link. Only the first of two requests at the same moment gets true. */
-  consume(token) {
-    return this.db.prepare('DELETE FROM password_resets WHERE token_hash = ? AND expires_at > ?').run(hashToken(token), this.now()).changes === 1;
+  async consume(token) {
+    const { changes } = await this.db.run('DELETE FROM password_resets WHERE token_hash = ? AND expires_at > ?', [hashToken(token), this.now()]);
+    return changes === 1;
   }
 }

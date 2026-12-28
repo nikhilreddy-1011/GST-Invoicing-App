@@ -46,23 +46,29 @@ export const line = (values = {}) => ({
   ...values,
 });
 
-export function temporaryStore() {
+export async function temporaryStore() {
   const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
-  const store = new Store(dir);
+  const store = await Store.open(dir);
   return {
     store,
-    cleanUp() {
-      store.close();
+    async cleanUp() {
+      await store.close();
       rmSync(dir, { recursive: true, force: true });
     },
   };
 }
 
 /** Start the real app on a free port with its own empty data folder. */
-export async function startApp({ today = TODAY, ...options } = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
+export async function startApp({
+  today = TODAY,
+  turso = null,
+  dir = mkdtempSync(path.join(tmpdir(), 'gst-test-')),
+  keepDir = false,
+  recovery = null,
+  ...options
+} = {}) {
   const clock = { today, now: () => Date.now() };
-  const accounts = new Accounts(dir, { now: () => clock.now() });
+  const accounts = await Accounts.open(dir, { now: () => clock.now(), turso, recovery });
   const mails = [];
   const transport = { sendMail: async (message) => mails.push(message) };
   const mailer = new Mailer({ from: 'app@example.com', hosted: false }, { logger: silentLogger, transport });
@@ -118,15 +124,15 @@ export async function startApp({ today = TODAY, ...options } = {}) {
     async stop() {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
-      accounts.close();
-      rmSync(dir, { recursive: true, force: true });
+      await accounts.close();
+      if (!keepDir) rmSync(dir, { recursive: true, force: true });
     },
   };
 }
 
 /** An app that is signed in, with a business in Maharashtra and three customers. */
-export async function startReadyApp(business = {}) {
-  const app = await startApp();
+export async function startReadyApp(business = {}, options = {}) {
+  const app = await startApp(options);
   await app.signUp(OWNER);
   const saved = await app.send('PUT', '/api/business', { ...BUSINESS, ...business });
   if (saved.status !== 200) throw new Error(saved.body.message);

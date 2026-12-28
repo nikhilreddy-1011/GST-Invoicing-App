@@ -109,6 +109,8 @@ All settings are optional. Copy `.env.example` to `.env`, change it, and start t
 | `LOAD_SAMPLE_DATA` | `false` | With `ADMIN_USERNAME`, also load the sample business |
 | `TRUST_PROXY` | `false` | Set to `true` behind an HTTPS proxy or on a hosting service |
 
+The settings for Turso, automatic backups and recovery are described in [docs/RECOVERY.md](docs/RECOVERY.md).
+
 ### Send real email
 
 With Resend, verify your domain at [resend.com](https://resend.com/), create an API key and add to `.env`:

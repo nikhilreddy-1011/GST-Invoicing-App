@@ -1,4 +1,5 @@
 import { conflict } from '../errors.js';
+import { currentRequest } from '../recovery/numbering.js';
 import { financialYear } from '../../shared/dates.js';
 
 /** INV/26-27/0001. GST allows at most 16 characters, which a 4-letter prefix and 5 digits just reach. */
@@ -7,37 +8,67 @@ export const formatNumber = (prefix, fy, seq) => `${prefix}/${fy}/${String(seq).
 /**
  * Take the next number for a document. Call this inside the transaction that
  * saves the document: if saving fails, the number is given back and no gap appears.
+ *
+ * With a journal, the number is also recorded there before the document is committed. A number
+ * the journal already knows is never given to another request, even after a restore.
  */
-export function takeNextNumber(db, document, prefix, date) {
+export async function takeNextNumber(db, document, prefix, date) {
   const fy = financialYear(date);
-  const { last_seq: seq } = db
-    .prepare(
-      `INSERT INTO counters (document, fy, last_seq) VALUES (?, ?, 1)
-       ON CONFLICT (document, fy) DO UPDATE SET last_seq = last_seq + 1
-       RETURNING last_seq`,
-    )
-    .get(document, fy);
+  const series = (await db.get('SELECT prefix FROM recovery_series WHERE document = ?', [document]))?.prefix ?? prefix;
+  const { ledger, requestId } = currentRequest();
+  const last = (await db.get('SELECT last_seq FROM counters WHERE document = ? AND fy = ?', [document, fy]))?.last_seq ?? 0;
+  let seq = last + 1;
+  let reserve = false;
+  let head;
+  if (ledger) {
+    const known = await ledger.journal.numbers(ledger.account, document, fy, requestId || null);
+    const { held, highest } = known;
+    head = known.head;
+    if (held !== null && held > last) {
+      seq = held;
+    } else {
+      seq = Math.max(last, highest) + 1;
+      reserve = true;
+    }
+    if (seq > last + 1) {
+      await db.run('INSERT OR IGNORE INTO skipped_numbers (document, fy, first, last, prefix, on_date) VALUES (?, ?, ?, ?, ?, ?)', [
+        document,
+        fy,
+        last + 1,
+        seq - 1,
+        series,
+        date,
+      ]);
+    }
+  }
   if (seq > 99999) throw conflict('This financial year has used all 99,999 numbers.');
-  return { fy, seq, number: formatNumber(prefix, fy, seq) };
+  if (reserve) await ledger.journal.append(ledger.account, { kind: 'reserve', requestId, document, fy, seq, detail: formatNumber(series, fy, seq) }, head);
+  await db.run(
+    `INSERT INTO counters (document, fy, last_seq) VALUES (?, ?, ?)
+       ON CONFLICT (document, fy) DO UPDATE SET last_seq = excluded.last_seq`,
+    [document, fy, seq],
+  );
+  return { fy, seq, number: formatNumber(series, fy, seq) };
 }
 
 /** For a business that starts using the app in the middle of a year. */
-export function setFirstInvoiceNumber(db, date, nextNumber) {
+export async function setFirstInvoiceNumber(db, date, nextNumber) {
   const fy = financialYear(date);
-  db.transaction(() => {
-    if (db.prepare('SELECT 1 FROM invoices WHERE fy = ? LIMIT 1').get(fy)) {
+  await db.transaction(async (tx) => {
+    if (await tx.get('SELECT 1 FROM invoices WHERE fy = ? LIMIT 1', [fy])) {
       throw conflict('The first number can only be set before the first invoice of the financial year.');
     }
-    db.prepare(
+    await tx.run(
       `INSERT INTO counters (document, fy, last_seq) VALUES ('invoice', ?, ?)
        ON CONFLICT (document, fy) DO UPDATE SET last_seq = excluded.last_seq`,
-    ).run(fy, nextNumber - 1);
-  })();
+      [fy, nextNumber - 1],
+    );
+  });
 }
 
-export function nextInvoiceNumber(db, prefix, date) {
+export async function nextInvoiceNumber(db, prefix, date) {
   const fy = financialYear(date);
-  const last = db.prepare("SELECT last_seq FROM counters WHERE document = 'invoice' AND fy = ?").get(fy)?.last_seq ?? 0;
-  const started = Boolean(db.prepare('SELECT 1 FROM invoices WHERE fy = ? LIMIT 1').get(fy));
+  const last = (await db.get("SELECT last_seq FROM counters WHERE document = 'invoice' AND fy = ?", [fy]))?.last_seq ?? 0;
+  const started = Boolean(await db.get('SELECT 1 FROM invoices WHERE fy = ? LIMIT 1', [fy]));
   return { fy, seq: last + 1, number: formatNumber(prefix, fy, last + 1), started };
 }

@@ -1,5 +1,6 @@
 import { Accounts } from './accounts.js';
 import { createApp } from './app.js';
+import { scrub } from './books/secrets.js';
 import { loadConfig, VERSION } from './config.js';
 import { logger } from './logger.js';
 import { Mailer } from './mailer.js';
@@ -10,10 +11,10 @@ import { todayInIndia } from '../shared/dates.js';
 
 /** For a hosted copy: the owner's account is ready before anyone opens the site. */
 async function createAccountFromEnvironment(accounts, config) {
-  if (!config.admin || accounts.any()) return;
+  if (!config.admin || (await accounts.any())) return;
   const input = parse(signUpSchema, { ...config.admin, loadSample: config.loadSampleData });
-  const { userId } = accounts.create({ ...input, passwordHash: await hashPassword(input.password) });
-  if (input.loadSample) loadSampleData(accounts.book(userId).db, todayInIndia());
+  const { userId } = await accounts.create({ ...input, passwordHash: await hashPassword(input.password) });
+  if (input.loadSample) await loadSampleData((await accounts.book(userId)).db, todayInIndia());
   logger.info('Account created from ADMIN_USERNAME', { sampleData: input.loadSample });
 }
 
@@ -21,8 +22,29 @@ async function main() {
   const config = loadConfig();
   // New files can be read only by the user who runs the app.
   process.umask(0o077);
-  const accounts = new Accounts(config.dataDir);
   const mailer = new Mailer(config.mail, { logger });
+  // A copy of each deletion record outside the database provider. It is evidence, so a failed email does not stop a deletion.
+  const notify =
+    config.recovery?.email &&
+    (async ({ account, at, n, mac }) => {
+      const text = `An account was deleted.\n\nAccount: ${account}\nTime: ${at}\nJournal entry: ${n}\nSignature: ${mac}\n\nKeep this email.`;
+      await mailer
+        .send({ to: config.recovery.email, subject: 'GST Invoicing deletion record', text })
+        .catch(() => logger.warn('The deletion record could not be emailed', { account }));
+    });
+  const recovery = config.recovery && { key: config.recovery.key, notify, logger };
+  const accounts = await Accounts.open(config.dataDir, { turso: config.turso && { ...config.turso, logger }, recovery });
+  // Deletions that were interrupted are finished before new requests arrive.
+  await accounts.remote?.recover();
+  await accounts.reconcileDeletions();
+  const tidy = async () => {
+    await accounts.remote?.tidyRestores();
+    await accounts.reconcileDeletions();
+    const places = await accounts.pool?.counts();
+    if (places && places.free <= 5) logger.warn('Few empty databases are left. Add more, see docs/RECOVERY.md', { free: places.free });
+  };
+  await tidy().catch((error) => logger.warn('The daily tidy-up failed', { reason: scrub(error.message) }));
+  setInterval(() => tidy().catch((error) => logger.warn('The daily tidy-up failed', { reason: scrub(error.message) })), 24 * 60 * 60 * 1000).unref();
   await createAccountFromEnvironment(accounts, config);
 
   const { trustProxy, allowSignUp, appUrl, localTestCode, logClientIp } = config;
@@ -41,9 +63,14 @@ async function main() {
 
   const stop = (signal) => {
     logger.info('Stopping', { signal });
-    server.close(() => {
-      accounts.close();
-      process.exit(0);
+    server.close(async () => {
+      try {
+        await accounts.close();
+        process.exit(0);
+      } catch (error) {
+        logger.error('The database did not close cleanly', { error: error.message });
+        process.exit(1);
+      }
     });
     server.closeIdleConnections();
   };
@@ -52,6 +79,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  logger.error('The app could not start', { error: error.message });
+  logger.error('The app could not start', { error: scrub(error.message) });
   process.exit(1);
 });

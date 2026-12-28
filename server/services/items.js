@@ -23,51 +23,51 @@ const toItem = (row) => ({
   archived: Boolean(row.archived),
 });
 
-export function listItems(db, { q, archived }) {
+export async function listItems(db, { q, archived }) {
   const filter = new Filter();
   filter.add('archived = @archived', { archived: Number(archived) });
   if (q) filter.add("(name LIKE @q ESCAPE '\\' OR hsn_sac LIKE @q ESCAPE '\\')", { q: likePattern(q) });
-  return db.prepare(`SELECT * FROM items ${filter.where} ORDER BY name COLLATE NOCASE`).all(filter.params).map(toItem);
+  return (await db.all(`SELECT * FROM items ${filter.where} ORDER BY name COLLATE NOCASE`, filter.params)).map(toItem);
 }
 
-export function getItem(db, id) {
-  const row = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+export async function getItem(db, id) {
+  const row = await db.get('SELECT * FROM items WHERE id = ?', [id]);
   if (!row) throw notFound('This item');
   return toItem(row);
 }
 
-export function createItem(db, input) {
-  return db.transaction(() => {
-    const { lastInsertRowid } = db
-      .prepare(
-        `INSERT INTO items (name, kind, hsn_sac, unit, price_paise, rate_bp)
+export async function createItem(db, input) {
+  return await db.transaction(async (tx) => {
+    const { lastInsertRowid } = await tx.run(
+      `INSERT INTO items (name, kind, hsn_sac, unit, price_paise, rate_bp)
          VALUES (@name, @kind, @hsnSac, @unit, @pricePaise, @rateBp)`,
-      )
-      .run(input);
-    record(db, 'Item added', input.name, `${formatRupees(input.pricePaise)}, GST ${formatRate(input.rateBp)}`);
-    return getItem(db, lastInsertRowid);
-  })();
+      input,
+    );
+    await record(tx, 'Item added', input.name, `${formatRupees(input.pricePaise)}, GST ${formatRate(input.rateBp)}`);
+    return await getItem(tx, lastInsertRowid);
+  });
 }
 
-export function updateItem(db, id, input) {
-  const before = getItem(db, id);
-  const changes = describeChanges(before, input, LOGGED_FIELDS);
-  if (!changes) return before;
-  db.transaction(() => {
-    db.prepare(
+export async function updateItem(db, id, input) {
+  return await db.transaction(async (tx) => {
+    const before = await getItem(tx, id);
+    const changes = describeChanges(before, input, LOGGED_FIELDS);
+    if (!changes) return before;
+    await tx.run(
       `UPDATE items SET name = @name, kind = @kind, hsn_sac = @hsnSac, unit = @unit,
        price_paise = @pricePaise, rate_bp = @rateBp WHERE id = @id`,
-    ).run({ ...input, id });
-    record(db, 'Item changed', input.name, changes);
-  })();
-  return getItem(db, id);
+      { ...input, id },
+    );
+    await record(tx, 'Item changed', input.name, changes);
+    return await getItem(tx, id);
+  });
 }
 
-export function setItemArchived(db, id, archived) {
-  const { name } = getItem(db, id);
-  db.transaction(() => {
-    db.prepare('UPDATE items SET archived = ? WHERE id = ?').run(Number(archived), id);
-    record(db, archived ? 'Item archived' : 'Item restored', name);
-  })();
-  return getItem(db, id);
+export async function setItemArchived(db, id, archived) {
+  return await db.transaction(async (tx) => {
+    const { name } = await getItem(tx, id);
+    await tx.run('UPDATE items SET archived = ? WHERE id = ?', [Number(archived), id]);
+    await record(tx, archived ? 'Item archived' : 'Item restored', name);
+    return await getItem(tx, id);
+  });
 }
