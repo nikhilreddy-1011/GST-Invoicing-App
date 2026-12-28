@@ -92,6 +92,8 @@ class TursoDriver {
   }
 
   close() {
+    // For a `file:` URL the libsql library frees the file only at garbage collection, not here.
+    // A real Turso database has no local file.
     this.client.close();
   }
 }

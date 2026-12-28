@@ -37,13 +37,15 @@ const contents = async (db) => {
   return all;
 };
 
-/** Remove everything, children first. Only for a database that was empty before these checks. */
+/** The only things these checks make. Nothing outside these lists is ever dropped. */
+const MADE_VIEWS = ['invoice_balances'];
+// Children before parents, and the marker last.
+const MADE_TABLES = ['child', 'things', ...[...COPIED].reverse(), 'counters_new', '_schema_version', 'gst_cloud_check'];
+
+/** Call only for a database that was empty before the checks began. */
 export async function wipe(db) {
-  const found = await db.all("SELECT type, name FROM sqlite_master WHERE type IN ('view', 'table') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'libsql_%'");
-  for (const { name } of found.filter((entry) => entry.type === 'view')) await db.exec(`DROP VIEW IF EXISTS "${name}"`);
-  const tables = new Set(found.filter((entry) => entry.type === 'table').map((entry) => entry.name));
-  const order = ['child', 'things', ...[...COPIED].reverse(), 'counters_new', '_schema_version', 'gst_cloud_check'];
-  for (const name of order) if (tables.has(name)) await db.exec(`DROP TABLE IF EXISTS "${name}"`);
+  for (const name of MADE_VIEWS) await db.exec(`DROP VIEW IF EXISTS "${name}"`);
+  for (const name of MADE_TABLES) await db.exec(`DROP TABLE IF EXISTS "${name}"`);
 }
 
 /** Run every check on an empty database. Returns a list of { name, ok, ms, detail }. */

@@ -2,7 +2,8 @@
 // the script fills it and removes its tables again.
 //   node --env-file=<file with TURSO_CHECK_URL and TURSO_CHECK_TOKEN> scripts/turso-cloud-check.js
 import { TursoDatabase } from '../server/db/turso.js';
-import { runChecks, wipe } from './turso-checks.js';
+import { runChecks } from './turso-checks.js';
+import { runInEmptyDatabase } from './turso-guard.js';
 
 const url = process.env.TURSO_CHECK_URL;
 const authToken = process.env.TURSO_CHECK_TOKEN;
@@ -15,23 +16,25 @@ if (url.startsWith('file:')) {
   process.exit(2);
 }
 
+// Worked out once: a mistyped address must not make the error handler itself throw and print it.
+const host = URL.canParse(url) ? new URL(url).host : '';
 /** Errors are printed without the address or the token, should a library ever include them. */
-const clean = (text) => String(text).replaceAll(authToken, '<token>').replaceAll(new URL(url).host, '<database>');
+const clean = (text) => {
+  const safe = String(text).replaceAll(authToken, '<token>').replaceAll(url, '<database>');
+  return host ? safe.replaceAll(host, '<database>') : safe;
+};
 
 let db;
 try {
   db = await TursoDatabase.open({ url, authToken });
-  const names = (await db.all("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE 'libsql_%'")).map((row) => row.name);
-  if (names.length && !names.includes('gst_cloud_check')) {
-    console.error('This database already has tables, so nothing was changed. Use a new, empty database for this check.');
+  const outcome = await runInEmptyDatabase(db, (empty) => runChecks(empty, (line) => console.log(clean(line))));
+  if (outcome.refused) {
+    const found = outcome.found.map(({ type, name }) => `${type} ${name}`).join(', ');
+    console.error(clean(`This database is not empty, so nothing was changed. It has: ${found}.\nUse a new, empty database for this check.`));
     process.exitCode = 2;
   } else {
-    await wipe(db);
-    await db.exec('CREATE TABLE gst_cloud_check (id INTEGER PRIMARY KEY)');
-    const results = await runChecks(db, (line) => console.log(clean(line)));
-    const failed = results.filter((entry) => !entry.ok).length;
-    console.log(`\n${results.length - failed} of ${results.length} checks passed.`);
-    await wipe(db);
+    const failed = outcome.result.filter((entry) => !entry.ok).length;
+    console.log(`\n${outcome.result.length - failed} of ${outcome.result.length} checks passed.`);
     process.exitCode = failed ? 1 : 0;
   }
 } catch (error) {
