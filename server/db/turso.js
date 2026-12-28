@@ -99,9 +99,13 @@ class TursoDriver {
 }
 
 export class TursoDatabase extends Database {
-  /** Refuses a database that would not enforce foreign keys. */
-  static async open(options) {
+  /**
+   * Refuses a database that would not enforce foreign keys. `verify: false` skips that check,
+   * for a test of whether a token is refused: then nothing is sent until the first query.
+   */
+  static async open({ verify = true, ...options }) {
     const db = new TursoDatabase(new TursoDriver(options));
+    if (!verify) return db;
     try {
       if (options.url.startsWith('file:')) await db.exec('PRAGMA foreign_keys = ON');
       const inside = await db.transaction((tx) => tx.get('PRAGMA foreign_keys'));

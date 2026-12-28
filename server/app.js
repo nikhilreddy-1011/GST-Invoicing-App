@@ -11,6 +11,7 @@ import { ROOT, VERSION } from './config.js';
 import { AppError, conflict, invalid, notFound } from './errors.js';
 import { AttemptLimiter } from './accounts.js';
 import { sessionUserId } from './auth.js';
+import { scrub } from './books/secrets.js';
 import { addAccountRoutes, addPublicRoutes } from './routes/access.js';
 import * as v from './validation.js';
 import * as customers from './services/customers.js';
@@ -292,7 +293,7 @@ export function createApp({
     res.json({
       version: VERSION,
       startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
-      databaseBytes: req.book.sizeInBytes(),
+      databaseBytes: await req.book.sizeInBytes(),
       databaseHealthy: await req.book.db.quickCheck(),
       lastBackupAt: existsSync(backupLog(req.book)) ? readFileSync(backupLog(req.book), 'utf8') : null,
       counts: {
@@ -315,6 +316,8 @@ export function createApp({
     await record(req.book.db, 'Backup downloaded', 'All data');
   });
   app.post('/api/restore', async (req, res) => {
+    // A cloud book refuses here, before the file is received.
+    req.book.assertBackupsAvailable?.();
     const upload = path.join(req.book.dataDir, `upload-${randomUUID()}.tmp`);
     try {
       // Straight to disk: a large file must not fill the memory.
@@ -343,7 +346,7 @@ export function createApp({
     res.sendFile(page);
   });
 
-  app.use(handleErrors(logger));
+  app.use(handleErrors(logger, accounts));
   return app;
 }
 
@@ -395,7 +398,7 @@ function logRequests(logger, logClientIp) {
 }
 
 /** Problems the user can fix keep their message. Anything unexpected is logged and hidden behind a reference. */
-function handleErrors(logger) {
+function handleErrors(logger, accounts) {
   // Express recognises an error handler by its four parameters, so `next` stays although it is unused.
   return (error, req, res, next) => {
     if (res.headersSent) {
@@ -416,7 +419,14 @@ function handleErrors(logger) {
       res.status(400).json({ message: 'The request is not valid JSON.', fields: {} });
       return;
     }
-    logger.error('Unexpected error', { requestId: req.requestId, error: error.message, stack: error.stack });
+    if (error.kind === 'network') {
+      logger.error('The database could not be reached', { requestId: req.requestId, code: error.code ?? error.name });
+      // The next request connects again. It opens the same database or none.
+      if (req.user) accounts.dropBook(req.user.id).catch(() => {});
+      res.status(503).json({ message: 'The database could not be reached. Check whether your change was saved before you try again.', fields: {} });
+      return;
+    }
+    logger.error('Unexpected error', { requestId: req.requestId, error: scrub(error.message), stack: scrub(error.stack) });
     res.status(500).json({ message: `Something went wrong on the server. The log has the details under reference ${req.requestId}.`, fields: {} });
   };
 }

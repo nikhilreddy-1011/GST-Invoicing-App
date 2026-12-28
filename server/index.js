@@ -1,5 +1,6 @@
 import { Accounts } from './accounts.js';
 import { createApp } from './app.js';
+import { scrub } from './books/secrets.js';
 import { loadConfig, VERSION } from './config.js';
 import { logger } from './logger.js';
 import { Mailer } from './mailer.js';
@@ -21,7 +22,9 @@ async function main() {
   const config = loadConfig();
   // New files can be read only by the user who runs the app.
   process.umask(0o077);
-  const accounts = await Accounts.open(config.dataDir);
+  const accounts = await Accounts.open(config.dataDir, { turso: config.turso && { ...config.turso, logger } });
+  // Deletions that were interrupted are finished before new requests arrive.
+  await accounts.remote?.recover();
   const mailer = new Mailer(config.mail, { logger });
   await createAccountFromEnvironment(accounts, config);
 
@@ -57,6 +60,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  logger.error('The app could not start', { error: error.message });
+  logger.error('The app could not start', { error: scrub(error.message) });
   process.exit(1);
 });

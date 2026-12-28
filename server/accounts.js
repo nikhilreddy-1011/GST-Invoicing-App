@@ -1,8 +1,12 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { RemoteBooks } from './books/remote.js';
+import { readTokenKey } from './books/secrets.js';
+import { SlotPool } from './books/slots.js';
 import { SqliteDatabase } from './db/sqlite.js';
 import { AppError, invalidField } from './errors.js';
+import { silentLogger } from './logger.js';
 import { migrate, readSql } from './migrate.js';
 import { hashPassword, isOldHash, passwordMatches } from './passwords.js';
 import { BOOK_FILE, Store } from './store.js';
@@ -84,9 +88,19 @@ export class AttemptLimiter {
   }
 }
 
+/** Loaded only when Turso is used, so that a local setup never needs it. */
+async function connectToTurso(options) {
+  const { TursoDatabase } = await import('./db/turso.js');
+  return TursoDatabase.open(options);
+}
+
+// An account that is being deleted cannot sign in, although its row is still there.
+const NOT_BEING_DELETED = 'NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = users.id)';
+
 /** All logins, and the way to each account's own book. */
 export class Accounts {
-  static async open(dataDir, { now = Date.now } = {}) {
+  static async open(dataDir, { now = Date.now, turso = null } = {}) {
+    if (turso) return Accounts.openTurso(dataDir, { now, ...turso });
     // Only the user who runs the app may read the folder.
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const db = new SqliteDatabase(path.join(dataDir, 'accounts.db'), { trustedSchema: true });
@@ -94,6 +108,27 @@ export class Accounts {
       await migrate(db, STEPS, NEWEST);
       const accounts = new Accounts(dataDir, db, now);
       await accounts.adoptVersionOneData();
+      return accounts;
+    } catch (error) {
+      await db.close();
+      throw error;
+    }
+  }
+
+  /**
+   * The central database and the pool of business databases, both on Turso. Nothing local is
+   * read or moved: copying the old data to the cloud is a separate, checked step.
+   */
+  static async openTurso(dataDir, { url, authToken, tokenKey, connect = connectToTurso, logger = silentLogger, now = Date.now }) {
+    const key = readTokenKey(tokenKey);
+    const db = await connect({ url, authToken });
+    try {
+      await migrate(db, STEPS, NEWEST, { copy: false });
+      const accounts = new Accounts(dataDir, db, now);
+      accounts.connect = connect;
+      accounts.pool = new SlotPool(db, { tokenKey: key, now });
+      await accounts.pool.install();
+      accounts.remote = new RemoteBooks({ pool: accounts.pool, connect, logger, dataDir });
       return accounts;
     } catch (error) {
       await db.close();
@@ -141,6 +176,7 @@ export class Accounts {
 
   /** The account's own database. It is opened once and then kept open. */
   async book(userId) {
+    if (this.remote) return this.remote.open(userId);
     if (this.removed.has(userId)) throw new AppError(401, 'Sign in to continue.');
     if (!this.books.has(userId)) {
       const opening = Store.open(this.bookDir(userId));
@@ -150,7 +186,13 @@ export class Accounts {
     return this.books.get(userId);
   }
 
+  /** After a network failure the next request connects again, to the same database. */
+  async dropBook(userId) {
+    await this.remote?.drop(userId);
+  }
+
   async close() {
+    await this.remote?.close();
     for (const opening of this.books.values()) await (await opening).close();
     this.books.clear();
     await this.db.close();
@@ -162,13 +204,15 @@ export class Accounts {
 
   async user(id) {
     if (id === null || id === undefined) return null;
-    const row = await this.db.get('SELECT id, username, email, email_verified_at FROM users WHERE id = ?', [id]);
+    const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
+    const row = await this.db.get(`SELECT id, username, email, email_verified_at FROM users WHERE id = ?${open}`, [id]);
     return row ? { id: row.id, username: row.username, email: row.email ?? '', emailVerified: Boolean(row.email_verified_at) } : null;
   }
 
   /** A username cannot contain @, so a login can never match two accounts. */
   find(login) {
-    return this.db.get('SELECT * FROM users WHERE username = @login OR email = @login', { login });
+    const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
+    return this.db.get(`SELECT * FROM users WHERE (username = @login OR email = @login)${open}`, { login });
   }
 
   /** An address that was typed in but never confirmed does not keep its real owner out. */
@@ -196,6 +240,8 @@ export class Accounts {
          VALUES ((SELECT MAX(COALESCE(MAX(id), 0), ?) + 1 FROM users), ?, ?, datetime('now'), ?, ?)`,
         [Math.max(0, ...this.removed), username, email, passwordHash, hashRecoveryCode(recoveryCode)],
       );
+      // Takes the database that was held for this address. With none left, no account is made.
+      await this.pool?.assign(tx, lastInsertRowid, email);
       return { userId: lastInsertRowid, recoveryCode };
     });
   }
@@ -305,6 +351,11 @@ export class Accounts {
   /** Delete the login and all data of an account for good. */
   async remove(userId, currentPassword) {
     await this.confirmPassword(userId, currentPassword);
+    if (this.remote) {
+      await this.remote.markForDeletion(userId);
+      await this.remote.finishDeletion(userId);
+      return;
+    }
     this.removed.add(userId);
     try {
       const opening = this.books.get(userId);

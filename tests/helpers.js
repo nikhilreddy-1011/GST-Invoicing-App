@@ -59,10 +59,9 @@ export async function temporaryStore() {
 }
 
 /** Start the real app on a free port with its own empty data folder. */
-export async function startApp({ today = TODAY, ...options } = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'gst-test-'));
+export async function startApp({ today = TODAY, turso = null, dir = mkdtempSync(path.join(tmpdir(), 'gst-test-')), keepDir = false, ...options } = {}) {
   const clock = { today, now: () => Date.now() };
-  const accounts = await Accounts.open(dir, { now: () => clock.now() });
+  const accounts = await Accounts.open(dir, { now: () => clock.now(), turso });
   const mails = [];
   const transport = { sendMail: async (message) => mails.push(message) };
   const mailer = new Mailer({ from: 'app@example.com', hosted: false }, { logger: silentLogger, transport });
@@ -119,7 +118,7 @@ export async function startApp({ today = TODAY, ...options } = {}) {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
       await accounts.close();
-      rmSync(dir, { recursive: true, force: true });
+      if (!keepDir) rmSync(dir, { recursive: true, force: true });
     },
   };
 }

@@ -22,7 +22,7 @@ export async function schemaVersion(db) {
   return { version: (await db.get('PRAGMA user_version')).user_version, recorded: false };
 }
 
-async function setVersion(tx, version) {
+export async function setVersion(tx, version) {
   await tx.exec(CREATE_VERSION_TABLE);
   await tx.run(`INSERT INTO ${VERSION_TABLE} (id, version) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET version = excluded.version`, [version]);
   // Local files keep SQLite's own number too, so that version 1.3.0 of the app can still open them.

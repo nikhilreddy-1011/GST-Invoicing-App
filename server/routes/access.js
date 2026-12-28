@@ -59,13 +59,28 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     await accounts.checkIsFree({ username, email });
     await countEmail(req, email, 'sign-up');
     const payload = { username, passwordHash: await hashPassword(password), loadSample };
-    res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
+    // With a pool of databases, one is held before any code is sent. With none free, nothing is sent.
+    await accounts.pool?.reserve(email);
+    try {
+      res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
+    } catch (error) {
+      await accounts.pool?.release(email);
+      throw error;
+    }
   });
   app.post('/api/sign-up/confirm', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
     const { email, payload } = await codes.redeem(input.challenge, 'sign-up', input.code);
     const { userId, recoveryCode } = await accounts.create({ ...payload, email });
-    if (payload.loadSample) await loadSampleData((await accounts.book(userId)).db, clock());
+    if (payload.loadSample) {
+      try {
+        await loadSampleData((await accounts.book(userId)).db, clock());
+      } catch (error) {
+        // The account exists, so its owner must still get the recovery code.
+        if (!accounts.remote) throw error;
+        logger.warn('The sample data was not loaded', { userId });
+      }
+    }
     await startSession(accounts.db, userId, req, res);
     logger.info('Account created', { userId, sampleData: payload.loadSample });
     res.status(201).json({ username: payload.username, recoveryCode });
@@ -74,7 +89,11 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     const { challenge } = v.parse(v.resendSchema, req.body);
     res.json(
       await codes.resend(challenge, {
-        beforeSending: (email, purpose) => countEmail(req, email, purpose),
+        beforeSending: async (email, purpose) => {
+          // Holds the database for longer, or takes one again if the time ran out.
+          if (purpose === 'sign-up') await accounts.pool?.reserve(email);
+          await countEmail(req, email, purpose);
+        },
         isDevelopment: isDevelopment(req),
       }),
     );

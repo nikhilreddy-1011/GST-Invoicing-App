@@ -5,7 +5,8 @@ import { Accounts } from '../server/accounts.js';
 import { loadConfig } from '../server/config.js';
 
 const login = process.argv[2];
-const accounts = await Accounts.open(loadConfig().dataDir);
+const { dataDir, turso } = loadConfig();
+const accounts = await Accounts.open(dataDir, { turso });
 const user = login && (await accounts.find(login));
 
 if (user) {
