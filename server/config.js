@@ -33,11 +33,14 @@ export function loadConfig(env = process.env) {
   if (env.SMTP_HOST && !env.RESEND_API_KEY && !env.MAIL_FROM) throw new Error('Set MAIL_FROM to the address that emails come from.');
   const hosted = env.TRUST_PROXY === 'true' || Boolean(env.VERCEL || env.RENDER);
   const production = env.NODE_ENV === 'production';
-  const dataDir = path.resolve(ROOT, env.DATA_DIR || 'data');
+  // Render runs Linux, so its setting is read as a Linux path on every computer. Then the check
+  // below gives the same answer when it is tested on Windows.
+  const renderDir = env.DATA_DIR?.startsWith('/') ? path.posix.resolve(env.DATA_DIR) : '';
   // Render forgets every file outside its disk at each deploy, so refuse to put the books there.
-  if (env.RENDER && !dataDir.startsWith('/var/data/')) {
+  if (env.RENDER && !renderDir.startsWith('/var/data/')) {
     throw new Error('On Render, attach a disk at /var/data and set DATA_DIR=/var/data/gst-invoicing.');
   }
+  const dataDir = env.RENDER ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
   const proxyHops = Number(env.PROXY_HOPS || 1);
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smtpPort = Number(env.SMTP_PORT || 587);
