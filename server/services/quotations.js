@@ -2,6 +2,7 @@ import { conflict, invalidField, notFound } from '../errors.js';
 import { formatRupees } from '../../shared/money.js';
 import { calculateInvoice } from '../../shared/tax.js';
 import { record } from './activity.js';
+import { receiptFor, saveReceipt } from '../recovery/numbering.js';
 import { requireBusiness } from './business.js';
 import { getCustomer } from './customers.js';
 import { checkLines, customerSnapshot, supplierSnapshot, toLine } from './documentParts.js';
@@ -112,6 +113,8 @@ async function saveLines(db, quotationId, lines) {
 
 export async function createQuotation(db, input, today) {
   return await db.transaction(async (tx) => {
+    const done = await receiptFor(tx, 'quotation');
+    if (done) return await getQuotation(tx, done, today);
     const { business, lines, columns } = await prepare(tx, input);
     const numbering = await takeNextNumber(tx, 'quotation', business.quotationPrefix, input.quotationDate);
     const { lastInsertRowid: id } = await tx.run(
@@ -126,6 +129,7 @@ export async function createQuotation(db, input, today) {
     );
     await saveLines(tx, id, lines);
     await record(tx, 'Quotation created', numbering.number, `${columns.customerName}, ${formatRupees(columns.total)}`);
+    await saveReceipt(tx, 'quotation', id);
     return await getQuotation(tx, id, today);
   });
 }

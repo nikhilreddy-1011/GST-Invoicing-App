@@ -7,3 +7,5 @@ release/
 *.db
 *.sqlite
 *.sqlite3
+
+phase7-*.json

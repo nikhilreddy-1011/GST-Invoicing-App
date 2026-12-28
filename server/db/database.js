@@ -1,7 +1,7 @@
 // The one database interface of the app. A driver (SQLite or Turso) runs the SQL; this file
 // decides who may run it and when, so that nothing slips into another request's transaction.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DbUsageError, normalizeError } from './errors.js';
+import { BusyError, DbUsageError, normalizeError } from './errors.js';
 import { prepareArguments } from './params.js';
 
 const nothing = () => {};
@@ -147,11 +147,41 @@ export class Database {
   // The transaction that the current chain of calls is inside, if any.
   #context = new AsyncLocalStorage();
   #closed = false;
+  // Write transactions asked for and not yet finished. Only limited where the driver asks for it.
+  #writers = 0;
 
   constructor(driver) {
     this.#driver = driver;
     this.kind = driver.kind;
     this.file = driver.file;
+    this.writeLimit = driver.writeLimit;
+  }
+
+  /**
+   * Start a write transaction in turn, or refuse it. A refusal happens before anything is sent
+   * to the database, so the caller knows that nothing was saved.
+   */
+  #inTurn(task) {
+    const limit = this.writeLimit;
+    if (!limit) return this.#alone(task);
+    if (this.#writers > limit.waiting) return Promise.reject(new BusyError());
+    this.#writers++;
+    return new Promise((resolve, reject) => {
+      let late = false;
+      const timer = setTimeout(() => {
+        late = true;
+        reject(new BusyError());
+      }, limit.waitMs);
+      this.#alone(async (driver) => {
+        clearTimeout(timer);
+        return late ? undefined : task(driver);
+      })
+        .then(resolve, reject)
+        .finally(() => {
+          clearTimeout(timer);
+          this.#writers--;
+        });
+    });
   }
 
   /** Wait for a turn on the connection. */
@@ -201,7 +231,8 @@ export class Database {
    */
   async transaction(callback, mode = 'write') {
     if (!MODES.includes(mode)) throw new DbUsageError(`Unknown transaction mode ${mode}.`);
-    return this.#alone(async (driver) => {
+    const start = (task) => (mode === 'write' ? this.#inTurn(task) : this.#alone(task));
+    return start(async (driver) => {
       const connection = await driver.begin(mode);
       const tx = new Transaction(connection, this.#context, 0);
       try {

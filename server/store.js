@@ -6,7 +6,9 @@ import { migrate, readSql, VERSION_TABLE } from './migrate.js';
 
 const SCHEMA = readSql('./schema.sql');
 const VERSION_3 = readSql('./migrations/book-3.sql');
-export const BOOK_VERSION = 3;
+const VERSION_4 = readSql('./migrations/book-4.sql');
+const VERSION_5 = readSql('./migrations/book-5.sql');
+export const BOOK_VERSION = 5;
 export const BOOK_FILE = 'gst-invoicing.db';
 const SAFETY_COPIES_KEPT = 5;
 
@@ -23,6 +25,14 @@ export const BOOK_STEPS = {
   2: async (db) => {
     await db.exec(VERSION_3);
     return 3;
+  },
+  3: async (db) => {
+    await db.exec(VERSION_4);
+    return 4;
+  },
+  4: async (db) => {
+    await db.exec(VERSION_5);
+    return 5;
   },
 };
 
@@ -121,7 +131,7 @@ export class Store {
  * up to date first. Then its structure must be exactly ours: a file that someone changed
  * could hold a hidden trigger that alters invoices later, or lack the rules that protect them.
  */
-async function checkBackup(file) {
+export async function checkBackup(file) {
   const wrongFile = 'This file is not a backup from this app. Choose a file that ends in .db and was downloaded from Settings.';
   let candidate;
   try {

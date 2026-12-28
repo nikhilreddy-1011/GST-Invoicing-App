@@ -8,13 +8,16 @@ import { SqliteDatabase } from './db/sqlite.js';
 import { AppError, invalidField } from './errors.js';
 import { silentLogger } from './logger.js';
 import { migrate, readSql } from './migrate.js';
+import { Journal } from './recovery/journal.js';
 import { hashPassword, isOldHash, passwordMatches } from './passwords.js';
 import { BOOK_FILE, Store } from './store.js';
 
 const SCHEMA = readSql('./accounts.sql');
 const VERSION_2 = readSql('./migrations/accounts-2.sql');
 const VERSION_3 = readSql('./migrations/accounts-3.sql');
-const NEWEST = 3;
+const VERSION_4 = readSql('./migrations/accounts-4.sql');
+const VERSION_5 = readSql('./migrations/accounts-5.sql');
+const NEWEST = 5;
 const STEPS = {
   0: async (db) => {
     await db.exec(SCHEMA);
@@ -27,6 +30,14 @@ const STEPS = {
   2: async (db) => {
     await db.exec(VERSION_3);
     return 3;
+  },
+  3: async (db) => {
+    await db.exec(VERSION_4);
+    return 4;
+  },
+  4: async (db) => {
+    await db.exec(VERSION_5);
+    return 5;
   },
 };
 
@@ -89,18 +100,20 @@ export class AttemptLimiter {
 }
 
 /** Loaded only when Turso is used, so that a local setup never needs it. */
-async function connectToTurso(options) {
+export async function connectToTurso(options) {
   const { TursoDatabase } = await import('./db/turso.js');
   return TursoDatabase.open(options);
 }
 
 // An account that is being deleted cannot sign in, although its row is still there.
 const NOT_BEING_DELETED = 'NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = users.id)';
+// Nor can one that a permanent record says was deleted, even if an old copy brought its row back.
+const NOT_DELETED = 'NOT EXISTS (SELECT 1 FROM deleted_accounts WHERE account = users.uid)';
 
 /** All logins, and the way to each account's own book. */
 export class Accounts {
-  static async open(dataDir, { now = Date.now, turso = null } = {}) {
-    if (turso) return Accounts.openTurso(dataDir, { now, ...turso });
+  static async open(dataDir, { now = Date.now, turso = null, recovery = null } = {}) {
+    if (turso) return Accounts.openTurso(dataDir, { now, recovery, ...turso });
     // Only the user who runs the app may read the folder.
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const db = new SqliteDatabase(path.join(dataDir, 'accounts.db'), { trustedSchema: true });
@@ -108,6 +121,7 @@ export class Accounts {
       await migrate(db, STEPS, NEWEST);
       const accounts = new Accounts(dataDir, db, now);
       await accounts.adoptVersionOneData();
+      if (recovery) await accounts.useJournal(new SqliteDatabase(path.join(dataDir, 'journal.db')), recovery);
       return accounts;
     } catch (error) {
       await db.close();
@@ -119,7 +133,10 @@ export class Accounts {
    * The central database and the pool of business databases, both on Turso. Nothing local is
    * read or moved: copying the old data to the cloud is a separate, checked step.
    */
-  static async openTurso(dataDir, { url, authToken, tokenKey, connect = connectToTurso, logger = silentLogger, now = Date.now }) {
+  static async openTurso(
+    dataDir,
+    { url, authToken, tokenKey, journal = null, recovery = null, connect = connectToTurso, logger = silentLogger, now = Date.now },
+  ) {
     const key = readTokenKey(tokenKey);
     const db = await connect({ url, authToken });
     try {
@@ -129,6 +146,7 @@ export class Accounts {
       accounts.pool = new SlotPool(db, { tokenKey: key, now });
       await accounts.pool.install();
       accounts.remote = new RemoteBooks({ pool: accounts.pool, connect, logger, dataDir });
+      if (recovery && journal) await accounts.useJournal(await connect(journal), recovery);
       return accounts;
     } catch (error) {
       await db.close();
@@ -144,6 +162,52 @@ export class Accounts {
     // Accounts being deleted, or deleted since the app started. A new account never takes one of these ids.
     this.removed = new Set();
     this.limiter = new AttemptLimiter(this.db, { max: MAX_WRONG_PASSWORDS, lockMs: LOCK_MS, now });
+  }
+
+  /** `key` signs the journal. `notify` sends a deletion record to a place outside the database provider. */
+  async useJournal(db, { key, notify, logger = silentLogger }) {
+    this.journal = new Journal({ db, central: this.db, key });
+    this.notify = notify;
+    this.logger = logger;
+    await this.journal.install();
+  }
+
+  async uid(userId) {
+    return (await this.db.get('SELECT uid FROM users WHERE id = ?', [userId]))?.uid;
+  }
+
+  /** What numbering needs for one account, or null without a journal. */
+  async ledger(userId) {
+    if (!this.journal) return null;
+    return { journal: this.journal, account: await this.uid(userId) };
+  }
+
+  /** A security event for the journal. It must not stop what already happened, so failures are only logged. */
+  async noteSecurity(userId, detail) {
+    if (!this.journal) return;
+    try {
+      await this.journal.append(await this.uid(userId), { kind: 'security', detail });
+    } catch (error) {
+      this.logger.warn('A security event could not be written to the journal', { userId, reason: error.code ?? error.name });
+    }
+  }
+
+  /** Remove any account that the journal says was deleted. An older central copy can bring one back. */
+  async reconcileDeletions() {
+    if (!this.journal) return 0;
+    let removed = 0;
+    for (const { account, at } of await this.journal.deletedAccounts()) {
+      await this.db.run('INSERT OR IGNORE INTO deleted_accounts (account, deleted_at) VALUES (?, ?)', [account, at]);
+      const user = await this.db.get('SELECT id FROM users WHERE uid = ?', [account]);
+      if (!user) continue;
+      try {
+        await this.removeData(user.id);
+        removed++;
+      } catch (error) {
+        this.logger.warn('A deleted account could not be fully removed yet', { userId: user.id, reason: error.code ?? error.name });
+      }
+    }
+    return removed;
   }
 
   bookDir(userId) {
@@ -192,6 +256,7 @@ export class Accounts {
   }
 
   async close() {
+    await this.journal?.db.close();
     await this.remote?.close();
     for (const opening of this.books.values()) await (await opening).close();
     this.books.clear();
@@ -205,14 +270,14 @@ export class Accounts {
   async user(id) {
     if (id === null || id === undefined) return null;
     const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
-    const row = await this.db.get(`SELECT id, username, email, email_verified_at FROM users WHERE id = ?${open}`, [id]);
+    const row = await this.db.get(`SELECT id, username, email, email_verified_at FROM users WHERE id = ? AND ${NOT_DELETED}${open}`, [id]);
     return row ? { id: row.id, username: row.username, email: row.email ?? '', emailVerified: Boolean(row.email_verified_at) } : null;
   }
 
   /** A username cannot contain @, so a login can never match two accounts. */
   find(login) {
     const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
-    return this.db.get(`SELECT * FROM users WHERE (username = @login OR email = @login)${open}`, { login });
+    return this.db.get(`SELECT * FROM users WHERE (username = @login OR email = @login) AND ${NOT_DELETED}${open}`, { login });
   }
 
   /** An address that was typed in but never confirmed does not keep its real owner out. */
@@ -279,6 +344,7 @@ export class Accounts {
       const matches = await passwordMatches(password, user?.password_hash ?? UNKNOWN_USER_HASH);
       return Boolean(user) && matches;
     });
+    if (await this.journal?.isDeleted(user.uid)) throw new AppError(401, 'The username or password is not correct.');
     if (isOldHash(user.password_hash)) {
       // Only replaces the hash that was checked, never a password that was changed meanwhile.
       await this.db.run('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?', [await hashPassword(password), user.id, user.password_hash]);
@@ -290,6 +356,7 @@ export class Accounts {
     const passwordHash = await hashPassword(password);
     await this.db.transaction((tx) => this.savePassword(tx, userId, passwordHash));
     await this.limiter.clear(`password:${userId}`);
+    await this.noteSecurity(userId, 'password changed');
   }
 
   /** The new password, and the end of everything that was started with the old one. */
@@ -330,6 +397,7 @@ export class Accounts {
       await this.savePassword(tx, user.id, passwordHash);
     });
     await this.limiter.clear(`password:${user.id}`);
+    await this.noteSecurity(user.id, 'password changed with the recovery code');
     return { userId: user.id, recoveryCode: nextCode };
   }
 
@@ -351,6 +419,12 @@ export class Accounts {
   /** Delete the login and all data of an account for good. */
   async remove(userId, currentPassword) {
     await this.confirmPassword(userId, currentPassword);
+    // The permanent record comes first. If it cannot be written, nothing is deleted.
+    if (this.journal) await this.journal.recordDeletion(await this.uid(userId), this.notify);
+    await this.removeData(userId);
+  }
+
+  async removeData(userId) {
     if (this.remote) {
       await this.remote.markForDeletion(userId);
       await this.remote.finishDeletion(userId);

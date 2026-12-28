@@ -90,7 +90,7 @@ describe('database migrations', () => {
     const items = "INSERT INTO items (name, kind, hsn_sac, unit, price_paise, rate_bp) VALUES ('Pen', 'goods', '9608', 'NOS', 1000, 1800)";
     oldFile(path.join(book, 'gst-invoicing.db'), `${sql('schema.sql')}; ${items}`, 2);
     const store = await Store.open(book);
-    assert.equal((await schemaVersion(store.db)).version, 3);
+    assert.equal((await schemaVersion(store.db)).version, 5);
     assert.equal((await store.db.get('SELECT name FROM items')).name, 'Pen');
     assert.equal(copies(book).length, 1);
     await store.close();
@@ -105,7 +105,7 @@ describe('database migrations', () => {
         version,
       );
       const opened = await Accounts.open(folder);
-      assert.equal((await schemaVersion(opened.db)).version, 3, `from ${version}`);
+      assert.equal((await schemaVersion(opened.db)).version, 5, `from ${version}`);
       assert.equal((await opened.find('kept')).username, 'kept');
       await opened.close();
     }
@@ -115,7 +115,7 @@ describe('database migrations', () => {
     const store = await Store.open(dir);
     const backup = await store.createBackup();
     const raw = new Sqlite(backup, { readonly: true });
-    assert.equal(raw.pragma('user_version', { simple: true }), 3);
+    assert.equal(raw.pragma('user_version', { simple: true }), 5);
     assert.equal(raw.prepare("SELECT 1 FROM sqlite_master WHERE name = '_schema_version'").get(), undefined);
     raw.close();
     await store.restore(backup);

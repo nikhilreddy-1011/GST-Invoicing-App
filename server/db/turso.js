@@ -5,6 +5,17 @@ import { Database } from './database.js';
 import { DbUsageError } from './errors.js';
 
 const REQUEST_TIMEOUT_MS = 15_000;
+// A request that asks for the write lock waits at the server while another write holds it. If we
+// give up while it waits, the server can still grant it the lock later, to a transaction that
+// nobody will finish, and everyone else waits until it expires. So we wait much longer for these.
+const LOCK_TIMEOUT_MS = 45_000;
+// Per connection: how many write transactions may wait behind the running one, and for how long.
+const WRITE_LIMIT = { waiting: 20, waitMs: 12_000 };
+
+const sendWithTimeout = (timeoutMs, lockTimeoutMs) => async (request) => {
+  const asksForLock = request.method === 'POST' && (await request.clone().text()).includes('BEGIN IMMEDIATE');
+  return fetch(request, { signal: AbortSignal.timeout(asksForLock ? lockTimeoutMs : timeoutMs) });
+};
 
 const toNumber = (value) => {
   const number = Number(value ?? 0);
@@ -46,7 +57,9 @@ async function send(work) {
 class TursoDriver {
   kind = 'turso';
 
-  constructor({ url, authToken, timeoutMs = REQUEST_TIMEOUT_MS }) {
+  constructor({ url, authToken, timeoutMs = REQUEST_TIMEOUT_MS, lockTimeoutMs = LOCK_TIMEOUT_MS, writeLimit = WRITE_LIMIT, confirmedWrites = false }) {
+    this.writeLimit = writeLimit;
+    this.confirmedWrites = confirmedWrites;
     const local = url.startsWith('file:');
     if (!local && !/^(libsql|https):\/\//.test(url)) throw new DbUsageError('The Turso address must start with libsql:// or https://.');
     if (!local && !authToken) throw new DbUsageError('The Turso token is missing.');
@@ -55,16 +68,36 @@ class TursoDriver {
       authToken,
       intMode: 'number',
       // One connection for a local file, so that its settings stay in force.
-      ...(local ? { concurrency: 1 } : { fetch: (request) => fetch(request, { signal: AbortSignal.timeout(timeoutMs) }) }),
+      ...(local ? { concurrency: 1 } : { fetch: sendWithTimeout(timeoutMs, lockTimeoutMs) }),
     });
   }
 
   async query(kind, sql, args) {
+    if (kind === 'run' && this.confirmedWrites) return this.confirmed((transaction) => transaction.query(kind, sql, args));
     return toResult(kind, await send(() => this.client.execute(statement(sql, args))));
   }
 
   async exec(script) {
+    if (this.confirmedWrites) return this.confirmed((transaction) => transaction.exec(script));
     await send(() => this.client.executeMultiple(script));
+  }
+
+  /**
+   * A single write that is saved only when we ask for it. A statement that saves itself may
+   * still run after we stopped waiting for it; this cannot, because its COMMIT is never sent.
+   */
+  async confirmed(work) {
+    const transaction = await this.begin('write');
+    try {
+      const result = await work(transaction);
+      await transaction.commit();
+      return result;
+    } catch (error) {
+      await transaction.rollback().catch(() => {});
+      throw error;
+    } finally {
+      transaction.release();
+    }
   }
 
   async begin(mode) {
@@ -108,7 +141,8 @@ export class TursoDatabase extends Database {
     if (!verify) return db;
     try {
       if (options.url.startsWith('file:')) await db.exec('PRAGMA foreign_keys = ON');
-      const inside = await db.transaction((tx) => tx.get('PRAGMA foreign_keys'));
+      // Not a write transaction: opening a connection must not queue for the write lock.
+      const inside = await db.transaction((tx) => tx.get('PRAGMA foreign_keys'), 'deferred');
       if (inside?.foreign_keys !== 1) throw new DbUsageError('This database does not enforce foreign keys, so the app will not use it.');
     } catch (error) {
       await db.close();

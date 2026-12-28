@@ -11,7 +11,23 @@ import { todayInIndia } from '../shared/dates.js';
 
 const MARKER = 'gst_pool_check';
 // Children before parents.
-const CENTRAL_TABLES = ['account_deletions', 'book_slots', 'password_resets', 'email_codes', 'attempts', 'sessions', 'users', '_schema_version', MARKER];
+const CENTRAL_TABLES = [
+  'recoveries',
+  'lost_databases',
+  'restores',
+  'quarantined_slots',
+  'deleted_accounts',
+  'journal_checkpoints',
+  'account_deletions',
+  'book_slots',
+  'password_resets',
+  'email_codes',
+  'attempts',
+  'sessions',
+  'users',
+  '_schema_version',
+  MARKER,
+];
 const DROP_CENTRAL = CENTRAL_TABLES.map((name) => `DROP TABLE IF EXISTS ${name}`).join(';\n');
 const signature = ({ type, name }) => `${type} ${name}`;
 const NAMES = ['central', 'business 1', 'business 2'];

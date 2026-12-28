@@ -1,4 +1,5 @@
 import { conflict } from '../errors.js';
+import { currentRequest } from '../recovery/numbering.js';
 import { financialYear } from '../../shared/dates.js';
 
 /** INV/26-27/0001. GST allows at most 16 characters, which a 4-letter prefix and 5 digits just reach. */
@@ -7,17 +8,47 @@ export const formatNumber = (prefix, fy, seq) => `${prefix}/${fy}/${String(seq).
 /**
  * Take the next number for a document. Call this inside the transaction that
  * saves the document: if saving fails, the number is given back and no gap appears.
+ *
+ * With a journal, the number is also recorded there before the document is committed. A number
+ * the journal already knows is never given to another request, even after a restore.
  */
 export async function takeNextNumber(db, document, prefix, date) {
   const fy = financialYear(date);
-  const { last_seq: seq } = await db.get(
-    `INSERT INTO counters (document, fy, last_seq) VALUES (?, ?, 1)
-       ON CONFLICT (document, fy) DO UPDATE SET last_seq = last_seq + 1
-       RETURNING last_seq`,
-    [document, fy],
-  );
+  const series = (await db.get('SELECT prefix FROM recovery_series WHERE document = ?', [document]))?.prefix ?? prefix;
+  const { ledger, requestId } = currentRequest();
+  const last = (await db.get('SELECT last_seq FROM counters WHERE document = ? AND fy = ?', [document, fy]))?.last_seq ?? 0;
+  let seq = last + 1;
+  let reserve = false;
+  let head;
+  if (ledger) {
+    const known = await ledger.journal.numbers(ledger.account, document, fy, requestId || null);
+    const { held, highest } = known;
+    head = known.head;
+    if (held !== null && held > last) {
+      seq = held;
+    } else {
+      seq = Math.max(last, highest) + 1;
+      reserve = true;
+    }
+    if (seq > last + 1) {
+      await db.run('INSERT OR IGNORE INTO skipped_numbers (document, fy, first, last, prefix, on_date) VALUES (?, ?, ?, ?, ?, ?)', [
+        document,
+        fy,
+        last + 1,
+        seq - 1,
+        series,
+        date,
+      ]);
+    }
+  }
   if (seq > 99999) throw conflict('This financial year has used all 99,999 numbers.');
-  return { fy, seq, number: formatNumber(prefix, fy, seq) };
+  if (reserve) await ledger.journal.append(ledger.account, { kind: 'reserve', requestId, document, fy, seq, detail: formatNumber(series, fy, seq) }, head);
+  await db.run(
+    `INSERT INTO counters (document, fy, last_seq) VALUES (?, ?, ?)
+       ON CONFLICT (document, fy) DO UPDATE SET last_seq = excluded.last_seq`,
+    [document, fy, seq],
+  );
+  return { fy, seq, number: formatNumber(series, fy, seq) };
 }
 
 /** For a business that starts using the app in the middle of a year. */

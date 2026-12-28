@@ -3,6 +3,7 @@ import { B2C_ADDRESS_LIMIT_PAISE } from '../../shared/gst.js';
 import { calculateInvoice } from '../../shared/tax.js';
 import { formatRupees } from '../../shared/money.js';
 import { record } from './activity.js';
+import { receiptFor, saveReceipt } from '../recovery/numbering.js';
 import { requireBusiness } from './business.js';
 import { getCustomer } from './customers.js';
 import { checkLines, customerSnapshot, supplierSnapshot, toLine } from './documentParts.js';
@@ -119,6 +120,8 @@ export async function getInvoice(db, id, today) {
 /** Save an invoice. The server works out every amount itself and ignores totals sent by the browser. */
 export async function createInvoice(db, input, today) {
   return await db.transaction(async (tx) => {
+    const done = await receiptFor(tx, 'invoice');
+    if (done) return await getInvoice(tx, done, today);
     const business = await requireBusiness(tx);
     const customer = await getCustomer(tx, input.customerId);
     if (customer.archived) throw invalidField('customerId', 'This customer is archived. Restore it or choose another.');
@@ -185,6 +188,7 @@ export async function createInvoice(db, input, today) {
     await tx.batch(invoice.lines.map((line, index) => ({ sql: insertLineSql, params: { ...line, invoiceId, position: index + 1 } })));
     if (input.quotationId) await markInvoiced(tx, input.quotationId, invoiceId);
     await record(tx, 'Invoice created', number, `${customer.name}, ${formatRupees(invoice.total)}`);
+    await saveReceipt(tx, 'invoice', invoiceId);
     return await getInvoice(tx, invoiceId, today);
   });
 }

@@ -87,14 +87,33 @@ function nilRatedRows(entries) {
     .map(({ kind, taxable }) => ({ kind, taxable }));
 }
 
+/** One row per number series. A recovery or a changed prefix starts another series in the same month. */
 async function documentRows(db, month) {
-  const count = async (table, dateColumn, kind) => {
-    const rows = await db.all(`SELECT number, status FROM ${table} WHERE ${dateColumn} BETWEEN ? AND ? ORDER BY fy, seq`, [`${month}-01`, `${month}-31`]);
-    if (!rows.length) return [];
-    const cancelled = rows.filter((row) => row.status === 'cancelled').length;
-    return [{ kind, first: rows[0].number, last: rows.at(-1).number, count: rows.length, cancelled, net: rows.length - cancelled }];
-  };
-  return [...(await count('invoices', 'invoice_date', 'Invoices')), ...(await count('credit_notes', 'note_date', 'Credit notes'))];
+  const range = [`${month}-01`, `${month}-31`];
+  const rows = [];
+  for (const [table, dateColumn, kind, document] of [
+    ['invoices', 'invoice_date', 'Invoices', 'invoice'],
+    ['credit_notes', 'note_date', 'Credit notes', 'credit_note'],
+  ]) {
+    const series = new Map();
+    for (const row of await db.all(`SELECT number, status FROM ${table} WHERE ${dateColumn} BETWEEN ? AND ? ORDER BY fy, seq`, range)) {
+      const name = row.number.slice(0, row.number.lastIndexOf('/'));
+      const entry = series.get(name) ?? { kind, first: row.number, count: 0, cancelled: 0, skipped: 0 };
+      entry.last = row.number;
+      entry.count++;
+      if (row.status === 'cancelled') entry.cancelled++;
+      series.set(name, entry);
+    }
+    for (const gap of await db.all('SELECT first, last, prefix, fy FROM skipped_numbers WHERE document = ? AND on_date BETWEEN ? AND ?', [
+      document,
+      ...range,
+    ])) {
+      const entry = series.get(`${gap.prefix}/${gap.fy}`);
+      if (entry) entry.skipped += gap.last - gap.first + 1;
+    }
+    for (const entry of series.values()) rows.push({ ...entry, net: entry.count - entry.cancelled });
+  }
+  return rows;
 }
 
 /** Totals straight from the document headers, used to prove that the line-by-line tables add up. */
@@ -286,6 +305,10 @@ export async function monthlySummary(db, month) {
         ).sort(by('placeOfSupply')),
       },
     ];
+
+    // Numbers that were held but never used are rare, so their column appears only when there are some.
+    const documents = tables.find((table) => table.id === 'documents');
+    if (documents.rows.some((row) => row.skipped)) documents.columns.push({ key: 'skipped', label: 'Numbers not used', type: 'number' });
 
     const totals = await headerTotals(tx, month);
     const lineTotals = group(entries, [])[0] ?? { taxable: 0, igst: 0, cgst: 0, sgst: 0 };

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence } from 'motion/react';
 import { Ban, Copy, Download, FileMinus, Printer, Send, Wallet } from 'lucide-react';
 import { api } from '../api.js';
+import { keyedSender } from '../requestKeys.js';
 import { useAction, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
@@ -200,8 +201,10 @@ function PaymentDialog({ invoice, onClose, onDone }) {
     setForm({ ...form, ...values });
     save.clearErrors(Object.keys(values));
   };
+  const [keyed] = useState(() => keyedSender(`payment:${invoice.id}`));
   const save = useAction(async () => {
-    await api.post('/payments', { ...form, invoiceId: invoice.id });
+    const input = { ...form, invoiceId: invoice.id };
+    await keyed(input, (key) => api.post('/payments', input, key));
     toast('Payment recorded.');
     onDone();
   });
@@ -265,13 +268,15 @@ function CreditNoteDialog({ invoice, onClose }) {
   const [reason, setReason] = useState('');
   const [quantities, setQuantities] = useState({});
   const chosen = available.filter((line) => quantities[line.id]);
+  const [keyed] = useState(() => keyedSender(`credit-note:${invoice.id}`));
   const save = useAction(async () => {
-    const note = await api.post('/credit-notes', {
+    const input = {
       invoiceId: invoice.id,
       noteDate,
       reason,
       lines: chosen.map((line) => ({ invoiceLineId: line.id, qtyMilli: quantities[line.id] })),
-    });
+    };
+    const note = await keyed(input, (key) => api.post('/credit-notes', input, key));
     toast(`Credit note ${note.number} created.`);
     navigate(`/credit-notes/${note.id}`);
   });

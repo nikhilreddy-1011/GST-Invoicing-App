@@ -1,11 +1,21 @@
 // The business databases of a Turso setup: which connection belongs to which account, the
 // check that a database really is that account's, and the removal of a deleted account.
+import { mkdirSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { AppError } from '../errors.js';
+import { copyRows, snapshotBook, takeLease } from '../backup/snapshot.js';
+import { SqliteDatabase } from '../db/sqlite.js';
 import { migrate, setVersion } from '../migrate.js';
-import { BOOK_STEPS, BOOK_VERSION, openBook } from '../store.js';
+import { BOOK_STEPS, BOOK_VERSION, checkBackup, openBook } from '../store.js';
 import { scrub } from './secrets.js';
+import { quarantine } from './slots.js';
 
 const nothing = () => {};
+// How long the database that a restore replaced is kept.
+const KEEP_REPLACED_DAYS = 7;
 
 const OWNER_TABLE = `CREATE TABLE _owner (
   id      INTEGER PRIMARY KEY CHECK (id = 1),
@@ -16,6 +26,11 @@ const OWNER_TABLE = `CREATE TABLE _owner (
 /** Everything a book contains. Children before parents, so that no reference is left hanging. */
 const VIEWS = ['invoice_balances'];
 const TABLES = [
+  'request_receipts',
+  'skipped_numbers',
+  'recovery_series',
+  'maintenance',
+  'data_generation',
   'activity',
   'payments',
   'credit_note_lines',
@@ -43,7 +58,7 @@ const signature = ({ type, name }) => `${type} ${name}`;
 
 const reference = await openBook(':memory:');
 /** Every table, view, index and trigger that the app itself puts into a business database. */
-const BOOK_OBJECTS = new Set([...(await userObjects(reference)).map(signature), 'table _owner']);
+export const BOOK_OBJECTS = new Set([...(await userObjects(reference)).map(signature), 'table _owner']);
 await reference.close();
 
 export const unknownObjects = (objects) => objects.map(signature).filter((object) => !BOOK_OBJECTS.has(object));
@@ -55,7 +70,7 @@ export class OwnershipError extends AppError {
   }
 }
 
-async function requireOwner(tx, objects, slot) {
+export async function requireOwner(tx, objects, slot) {
   const owner = objects.some(({ name }) => name === '_owner') ? await tx.get('SELECT user_id, claim FROM _owner WHERE id = 1') : null;
   if (!owner || owner.user_id !== slot.user_id || owner.claim !== slot.claim) throw new OwnershipError();
 }
@@ -74,21 +89,28 @@ async function verifyOrPrepare(tx, slot) {
 
 /** One account's book on Turso. The same shape as Store, without the local file. */
 export class RemoteStore {
-  constructor(db, dataDir) {
+  /** `connectAgain` opens a second connection to the same database. */
+  constructor(db, dataDir, restore, connectAgain) {
+    this.connectAgain = connectAgain;
     this.db = db;
     this.dataDir = dataDir;
+    this.restore = restore;
   }
 
-  assertBackupsAvailable() {
-    throw new AppError(503, 'Backup and restore are not available for cloud data yet. Nothing was changed.');
-  }
-
+  /** The same kind of file as a local backup. The caller removes it. */
   async createBackup() {
-    this.assertBackupsAvailable();
-  }
-
-  async restore() {
-    this.assertBackupsAvailable();
+    const target = path.join(this.dataDir, `backup-${randomUUID()}.tmp`);
+    let leaseDb;
+    try {
+      leaseDb = await this.connectAgain();
+      await snapshotBook(this.db, target, { leaseDb });
+    } catch (error) {
+      rmSync(target, { force: true });
+      throw error;
+    } finally {
+      await leaseDb?.close();
+    }
+    return target;
   }
 
   async sizeInBytes() {
@@ -127,12 +149,17 @@ export class RemoteBooks {
   }
 
   connectTo(slot) {
-    return this.connect({ url: slot.url, authToken: this.pool.token(slot) });
+    // Business data: a write that we gave up on must never be saved afterwards.
+    return this.connect({ url: slot.url, authToken: this.pool.token(slot), confirmedWrites: true });
   }
 
   /** The database is chosen from the signed-in user's id and the central records, nothing else. */
   open(userId) {
     return this.alone(userId, async () => {
+      if (await this.db.get("SELECT 1 FROM recoveries WHERE user_id = ? AND state = 'recovering'", [userId])) {
+        await this.drop(userId);
+        throw new AppError(503, 'Your data is being restored from a backup. Try again later, or ask the person who runs this app.');
+      }
       // Asked every time, so that a database that was taken away is never used from the cache.
       const slot = await this.pool.activeSlot(userId);
       const cached = this.cache.get(userId);
@@ -151,11 +178,136 @@ export class RemoteBooks {
         if (error instanceof OwnershipError) this.logger.error('A database was refused: wrong owner or missing data', { userId, slot: slot.name });
         throw error;
       }
-      // A folder that does not exist: the app looks here for files that only a local book has.
-      const store = new RemoteStore(db, `${this.dataDir}/cloud/${slot.id}`);
+      // For uploads, downloads in progress and the date of the last backup.
+      const dir = path.join(tmpdir(), 'gst-invoicing', `user-${userId}`);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const store = new RemoteStore(
+        db,
+        dir,
+        (file) => this.restore(userId, file),
+        () => this.connectTo(slot),
+      );
       this.cache.set(userId, { key, store });
       return store;
     });
+  }
+
+  /**
+   * Replace a book with a backup file. The file is loaded into a second database and checked
+   * there. Only then does the account switch over, in one step. Until that step the old data
+   * is untouched, and afterwards the old database is kept for a week.
+   */
+  async restore(userId, file) {
+    await checkBackup(file);
+    const current = await this.open(userId);
+    const lease = await takeLease(current.db, 600);
+    try {
+      await this.alone(userId, async () => {
+        await this.discardSpares(userId);
+        const old = await this.pool.activeSlot(userId);
+        await this.pool.assignSpare(userId);
+        const spare = await this.db.get("SELECT * FROM book_slots WHERE user_id = ? AND role = 'spare' AND state = 'assigned'", [userId]);
+        await this.db.run("INSERT OR REPLACE INTO restores (user_id, new_slot, old_slot, state) VALUES (?, ?, ?, 'loading')", [userId, spare.id, old.id]);
+        try {
+          await this.load(spare, file, current.db, { renew: lease.renew });
+          // Without the pause, changes made meanwhile would be left behind by the switch.
+          await lease.renew();
+          await this.db.transaction(async (tx) => {
+            const demoted = await tx.run("UPDATE book_slots SET role = 'spare' WHERE id = ? AND user_id = ? AND role = 'active' AND state = 'assigned'", [
+              old.id,
+              userId,
+            ]);
+            const promoted = await tx.run("UPDATE book_slots SET role = 'active' WHERE id = ? AND user_id = ? AND state = 'assigned'", [spare.id, userId]);
+            if (demoted.changes !== 1 || promoted.changes !== 1) throw new OwnershipError();
+            await tx.run("UPDATE restores SET state = 'switched', changed_at = datetime('now') WHERE user_id = ?", [userId]);
+          });
+        } catch (error) {
+          // If this fails too, the next tidy-up finishes it.
+          await this.abandonRestore(userId, spare).catch(nothing);
+          throw error;
+        }
+      });
+    } finally {
+      await lease.release().catch(nothing);
+    }
+  }
+
+  /** `currentDb` is the database being replaced, or null when it is lost. */
+  async load(slot, file, currentDb, { renew = async () => {}, finish } = {}) {
+    const db = await this.connectTo(slot);
+    let source;
+    try {
+      // Opened only here, so that it is always closed: Windows cannot delete an open file.
+      source = new SqliteDatabase(file, { fileMustExist: true, wal: false });
+      await db.transaction((tx) => verifyOrPrepare(tx, slot));
+      await this.pool.markPrepared(slot);
+      const counts = await copyRows(source, db, { pageRows: 500, afterPage: renew });
+      for (const [table, count] of Object.entries(counts)) {
+        if ((await db.get(`SELECT COUNT(*) AS n FROM "${table}"`)).n !== count) throw new Error('The restored copy is not complete.');
+      }
+      if ((await db.all('PRAGMA foreign_key_check')).length) throw new Error('The restored copy is not consistent.');
+      // What happened to number series since the backup still applies.
+      for (const row of (await currentDb?.all('SELECT * FROM recovery_series')) ?? []) {
+        await db.run('INSERT OR REPLACE INTO recovery_series (document, prefix) VALUES (?, ?)', [row.document, row.prefix]);
+      }
+      for (const row of (await currentDb?.all('SELECT * FROM skipped_numbers')) ?? []) {
+        await db.run('INSERT OR IGNORE INTO skipped_numbers (document, fy, first, last, prefix, on_date) VALUES (?, ?, ?, ?, ?, ?)', [
+          row.document,
+          row.fy,
+          row.first,
+          row.last,
+          row.prefix,
+          row.on_date,
+        ]);
+      }
+      await finish?.(db, source);
+    } finally {
+      await source?.close();
+      await db.close();
+    }
+  }
+
+  /**
+   * Remove the unfinished copy of a failed restore. Not if the switch happened and only its
+   * reply was lost: then the other database holds the replaced data and must be kept.
+   */
+  async abandonRestore(userId, spare) {
+    const unfinished = await this.db.transaction(async (tx) => {
+      if ((await tx.get('SELECT state FROM restores WHERE user_id = ?', [userId]))?.state !== 'loading') return false;
+      // From here on the switch is impossible, because it needs the state 'assigned'.
+      await tx.run("UPDATE book_slots SET state = 'wiping' WHERE id = ? AND user_id = ? AND role = 'spare'", [spare.id, userId]);
+      return true;
+    });
+    if (unfinished) await this.discardSpares(userId);
+  }
+
+  /** Empty and free every database of this account that is not the one in use. */
+  async discardSpares(userId) {
+    await this.db.run(
+      `UPDATE book_slots SET state = 'wiping' WHERE user_id = ? AND role = 'spare'
+       AND id NOT IN (SELECT new_slot FROM recoveries WHERE state = 'recovering' AND new_slot IS NOT NULL)`,
+      [userId],
+    );
+    for (const slot of await this.db.all("SELECT * FROM book_slots WHERE user_id = ? AND role = 'spare' AND state = 'wiping'", [userId])) {
+      await this.wipe(slot);
+      await this.pool.free(slot);
+    }
+    await this.db.run('DELETE FROM restores WHERE user_id = ?', [userId]);
+  }
+
+  /** At start and once a day: clear interrupted restores, and databases replaced more than a week ago. */
+  async tidyRestores() {
+    const due = (userId = null) =>
+      this.db.all(`SELECT user_id FROM restores WHERE (state = 'loading' OR changed_at <= datetime('now', @age)) AND (@userId IS NULL OR user_id = @userId)`, {
+        age: `-${KEEP_REPLACED_DAYS} days`,
+        userId,
+      });
+    for (const { user_id: userId } of await due()) {
+      // Asked again when it is this account's turn: a restore that was running may have finished.
+      await this.alone(userId, async () => {
+        if ((await due(userId)).length) await this.discardSpares(userId);
+      }).catch((error) => this.logger.warn('A replaced database could not be emptied yet', { userId, reason: scrub(error.message) }));
+    }
   }
 
   /** Forget a connection, for example after the network failed. */
@@ -170,6 +322,23 @@ export class RemoteBooks {
   async markForDeletion(userId) {
     await this.db.transaction(async (tx) => {
       await tx.run('INSERT OR IGNORE INTO account_deletions (user_id) VALUES (?)', [userId]);
+      await tx.run('DELETE FROM restores WHERE user_id = ?', [userId]);
+      // A database that was being replaced because it is lost cannot be emptied now. Set it aside.
+      const lost = await tx.get(
+        `SELECT b.id, b.claim, r.account FROM recoveries r JOIN book_slots b ON b.id = r.old_slot
+         WHERE r.user_id = ? AND r.state = 'recovering' AND b.user_id = r.user_id`,
+        [userId],
+      );
+      if (lost) {
+        await tx.run('INSERT OR REPLACE INTO lost_databases (slot_id, account, user_id, claim) VALUES (?, ?, ?, ?)', [
+          lost.id,
+          lost.account,
+          userId,
+          lost.claim,
+        ]);
+        await quarantine(tx, lost.id, `lost database of deleted account ${lost.account}`);
+      }
+      await tx.run('DELETE FROM recoveries WHERE user_id = ?', [userId]);
       for (const table of ['sessions', 'email_codes', 'password_resets']) await tx.run(`DELETE FROM ${table} WHERE user_id = ?`, [userId]);
       await tx.run("UPDATE book_slots SET state = 'wiping' WHERE user_id = ?", [userId]);
     });
@@ -213,8 +382,32 @@ export class RemoteBooks {
       if (failed) {
         throw new AppError(503, 'Your account is closed, but removing its data has not finished. It will be tried again when the server restarts.');
       }
+      await this.eraseLost(userId);
       await this.db.run('DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM book_slots WHERE user_id = users.id)', [userId]);
     });
+  }
+
+  /**
+   * Try to erase the lost databases of an account that is being deleted. One that cannot be
+   * reached does not hold up the deletion, but is reported until it is erased by hand.
+   */
+  async eraseLost(userId) {
+    const rows = await this.db.all(
+      `SELECT b.id, b.name, b.url, b.token_sealed, l.user_id, l.claim FROM lost_databases l
+       JOIN book_slots b ON b.id = l.slot_id JOIN users u ON u.uid = l.account WHERE u.id = ?`,
+      [userId],
+    );
+    for (const slot of rows) {
+      try {
+        await this.wipe(slot);
+        await this.db.run('DELETE FROM lost_databases WHERE slot_id = ?', [slot.id]);
+      } catch (error) {
+        this.logger.error('A lost database may still hold data of a deleted account. Delete it in the Turso dashboard.', {
+          slot: slot.name,
+          reason: scrub(error.code ?? error.name),
+        });
+      }
+    }
   }
 
   /** At start: finish every deletion that was interrupted. */

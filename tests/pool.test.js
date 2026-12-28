@@ -2,7 +2,7 @@
 // but nothing about Turso Cloud: for that there is scripts/turso-pool-check.js.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -13,7 +13,7 @@ import { scrub, seal, unseal } from '../server/books/secrets.js';
 import { RESERVATION_MS } from '../server/books/slots.js';
 import { loadConfig } from '../server/config.js';
 import { runPoolCheck } from '../scripts/turso-pool-checks.js';
-import { startApp } from './helpers.js';
+import { BUSINESS, startApp } from './helpers.js';
 import { database, fakeCloud, TOKEN_KEY } from './pool-helpers.js';
 
 const person = (name) => ({ username: name, email: `${name}@example.com`, password: 'correct horse battery' });
@@ -207,14 +207,158 @@ describe('keeping accounts apart', () => {
     assert.deepEqual(cloud.opened, ['book-1']);
   });
 
-  test('backup and restore say that they are not available and change nothing', async () => {
+  test('a backup downloads and restores through a spare database', async () => {
+    await start(2);
+    await signUp('asha');
+    await app.send('POST', '/api/customers', customer);
+    const backup = await app.send('GET', '/api/backup');
+    assert.equal(backup.status, 200);
+    await app.send('POST', '/api/customers', { ...customer, name: 'Added Later' });
+
+    assert.equal((await app.send('POST', '/api/restore', backup.bytes)).status, 204);
+    assert.deepEqual(
+      (await app.send('GET', '/api/customers')).body.map((entry) => entry.name),
+      ['Only Mine Ltd'],
+    );
+    assert.deepEqual(
+      (await slots()).map((slot) => slot.role),
+      ['spare', 'active'],
+    );
+    // The replaced database still holds the newer data.
+    assert.equal((await cloud.look(book(1), (db) => db.get('SELECT COUNT(*) AS n FROM customers'))).n, 2);
+    // A second restore empties it and uses it again.
+    assert.equal((await app.send('POST', '/api/restore', backup.bytes)).status, 204);
+    assert.equal((await app.send('GET', '/api/customers')).body.length, 1);
+  });
+
+  test('a restore that is interrupted leaves the data as it was and can be repeated', async () => {
+    await start(2);
+    await signUp('asha');
+    const backup = await app.send('GET', '/api/backup');
+    await app.send('POST', '/api/customers', customer);
+    cloud.down.add(book(2).url);
+    assert.equal((await app.send('POST', '/api/restore', backup.bytes)).status, 503);
+    assert.equal((await app.send('GET', '/api/customers')).body.length, 1);
+    cloud.down.clear();
+    await app.accounts.remote.tidyRestores();
+    assert.deepEqual(await states(), ['assigned', 'free']);
+    assert.equal((await app.send('POST', '/api/restore', backup.bytes)).status, 204);
+    assert.equal((await app.send('GET', '/api/customers')).body.length, 0);
+  });
+
+  /** Every business row of one database, without the lease and the write counter. */
+  const rows = (n) =>
+    cloud.look(book(n), async (db) => {
+      const tables = await db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('maintenance', 'data_generation') ORDER BY name");
+      const all = {};
+      for (const { name } of tables) all[name] = await db.all(`SELECT * FROM "${name}" ORDER BY 1, 2`);
+      return all;
+    });
+  const leases = (n) => cloud.look(book(n), (db) => db.all('SELECT owner FROM maintenance'));
+  /** Run `hook` once, just before the restore writes its first business row into book 2. */
+  const whileLoading = (hook) => {
+    const connect = app.accounts.remote.connect;
+    let done = false;
+    app.accounts.remote.connect = async (options) => {
+      const db = await connect(options);
+      if (options.url !== book(2).url) return db;
+      const run = db.run.bind(db);
+      db.run = async (sql, args) => {
+        if (!done && sql.startsWith('INSERT INTO "business"')) {
+          done = true;
+          await hook();
+        }
+        return run(sql, args);
+      };
+      return db;
+    };
+  };
+  const prepare = async () => {
+    await start(2);
+    await signUp('asha');
+    assert.equal((await app.send('PUT', '/api/business', BUSINESS)).status, 200);
+    const backup = await app.send('GET', '/api/backup');
+    await app.send('POST', '/api/customers', customer);
+    return backup.bytes;
+  };
+
+  test('an interrupted restore closes the uploaded file, keeps every row and gives the pause back', async () => {
+    const backup = await prepare();
+    const before = await rows(1);
+    cloud.down.add(book(2).url);
+    assert.equal((await app.send('POST', '/api/restore', backup)).status, 503);
+    // Windows refuses to delete a file that is still open. Linux lists open files here.
+    if (process.platform === 'linux') {
+      const open = readdirSync('/proc/self/fd').flatMap((fd) => {
+        try {
+          return [readlinkSync(`/proc/self/fd/${fd}`)];
+        } catch {
+          return [];
+        }
+      });
+      assert.deepEqual(
+        open.filter((file) => /upload-.*\.tmp/.test(file)),
+        [],
+      );
+    }
+    assert.deepEqual(await rows(1), before);
+    assert.deepEqual(await leases(1), []);
+    cloud.down.clear();
+    assert.equal((await app.send('POST', '/api/restore', backup)).status, 204);
+    assert.deepEqual(await rows(1), before, 'the replaced database is kept as it was');
+    assert.deepEqual(await leases(2), []);
+  });
+
+  test('a lost reply at the switch does not remove the replaced database', async () => {
+    const backup = await prepare();
+    const before = await rows(1);
+    const central = app.accounts.db;
+    const transaction = central.transaction.bind(central);
+    let lost = false;
+    central.transaction = async (work) => {
+      const result = await transaction(work);
+      if (!lost && (await central.get("SELECT 1 FROM restores WHERE state = 'switched'"))) {
+        lost = true;
+        throw Object.assign(new Error('the reply was lost'), { kind: 'network' });
+      }
+      return result;
+    };
+    assert.equal((await app.send('POST', '/api/restore', backup)).status, 503);
+    assert.deepEqual(await rows(1), before);
+    assert.deepEqual((await app.send('GET', '/api/customers')).body, [], 'the switch had happened');
+  });
+
+  test('a restore that lost its pause does not switch', async () => {
+    const backup = await prepare();
+    const before = await rows(1);
+    whileLoading(() => cloud.look(book(1), (db) => db.run('DELETE FROM maintenance')));
+    assert.equal((await app.send('POST', '/api/restore', backup)).status, 503);
+    assert.deepEqual(await rows(1), before);
+    assert.deepEqual(await states(), ['assigned', 'free']);
+    assert.equal((await app.send('GET', '/api/customers')).body.length, 1);
+  });
+
+  test('a tidy-up during a restore does not remove the replaced database', async () => {
+    const backup = await prepare();
+    const before = await rows(1);
+    let tidy;
+    whileLoading(async () => {
+      tidy = app.accounts.remote.tidyRestores();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    assert.equal((await app.send('POST', '/api/restore', backup)).status, 204);
+    await tidy;
+    assert.deepEqual(await rows(1), before);
+  });
+
+  test('restore needs a spare database, and refuses a file that is not a backup', async () => {
     await start(1);
     await signUp('asha');
-    assert.equal((await app.send('GET', '/api/backup')).status, 503);
-    assert.equal((await app.send('POST', '/api/restore', Buffer.from('anything'))).status, 503);
-    const status = await app.send('GET', '/api/status');
-    assert.equal(status.status, 200);
-    assert.ok(status.body.databaseHealthy);
+    const backup = await app.send('GET', '/api/backup');
+    assert.equal((await app.send('POST', '/api/restore', backup.bytes)).status, 503);
+    assert.equal((await app.send('POST', '/api/restore', Buffer.from('anything'))).status, 400);
+    // The book takes changes again afterwards: the lease was given back.
+    assert.equal((await app.send('POST', '/api/customers', customer)).status, 201);
   });
 });
 
@@ -329,7 +473,9 @@ describe('registering databases', () => {
     assert.equal(loadConfig({}).turso, null);
     assert.throws(() => loadConfig({ DB_DRIVER: 'turso' }), /TURSO_TOKEN_KEY/);
     assert.throws(() => loadConfig({ DB_DRIVER: 'mysql' }), /sqlite or turso/);
-    const config = loadConfig({ DB_DRIVER: 'turso', TURSO_DATABASE_URL: 'libsql://c', TURSO_AUTH_TOKEN: 't', TURSO_TOKEN_KEY: TOKEN_KEY });
+    const settings = { DB_DRIVER: 'turso', TURSO_DATABASE_URL: 'libsql://c', TURSO_AUTH_TOKEN: 't', TURSO_TOKEN_KEY: TOKEN_KEY };
+    assert.throws(() => loadConfig(settings), /RECOVERY_KEY/);
+    const config = loadConfig({ ...settings, TURSO_JOURNAL_URL: 'libsql://j', TURSO_JOURNAL_TOKEN: 'j', RECOVERY_KEY: Buffer.alloc(32, 7).toString('base64') });
     assert.equal(config.turso.url, 'libsql://c');
   });
 });

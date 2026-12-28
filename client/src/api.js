@@ -14,8 +14,32 @@ export class ApiError extends Error {
 /** Fired when the session has ended, so the app can show the sign-in screen. */
 export const SIGNED_OUT = 'signed-out';
 
-async function request(method, path, { json, file } = {}) {
+/** One key for one filled-in form. Sending it again cannot create a second document. */
+export const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+const BUSY_RETRIES = 3;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A create request with a key is sent again by itself when the server says it was too busy to
+ * save anything. The key stays the same, so it can never be saved twice.
+ */
+async function request(method, path, options = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send(method, path, options);
+    } catch (error) {
+      const busy = error.status === 503 && error.retryAfterSeconds > 0;
+      if (!options.key || !busy || attempt >= BUSY_RETRIES) throw error;
+      // Not all at the same moment as everyone else who was refused.
+      await pause(error.retryAfterSeconds * 1000 * (0.5 + Math.random()));
+    }
+  }
+}
+
+async function send(method, path, { json, file, key } = {}) {
   const options = { method, headers: {} };
+  if (key) options.headers['X-Request-Key'] = key;
   if (json !== undefined) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(json);
@@ -40,7 +64,7 @@ async function request(method, path, { json, file } = {}) {
 
 export const api = {
   get: (path) => request('GET', path),
-  post: (path, json = {}) => request('POST', path, { json }),
+  post: (path, json = {}, key) => request('POST', path, { json, key }),
   put: (path, json) => request('PUT', path, { json }),
   remove: (path, json) => request('DELETE', path, { json }),
   upload: (method, path, file) => request(method, path, { file }),

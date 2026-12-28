@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, Plus, Trash2, UserPlus } from 'lucide-react';
 import { api } from '../api.js';
+import { keyedSender } from '../requestKeys.js';
 import { useAction, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
@@ -134,6 +135,7 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
   const navigate = useNavigate();
   const toast = useToast();
   const [addingCustomer, setAddingCustomer] = useState(false);
+  const [keyed] = useState(() => keyedSender(kind.path));
   const [form, setForm] = useState(() => ({
     // An archived customer is not in the list, so the user has to choose again.
     customerId: customers.some((entry) => entry.id === original?.customerId) ? original.customerId : null,
@@ -181,7 +183,7 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
   const save = useAction(async () => {
     const input = { ...form, lines: lines.map(({ key: _key, ...line }) => line) };
     if (quotationId) input.quotationId = quotationId;
-    const saved = editing ? await api.put(`${kind.path}/${original.id}`, input) : await api.post(kind.path, input);
+    const saved = editing ? await api.put(`${kind.path}/${original.id}`, input) : await keyed(input, (key) => api.post(kind.path, input, key));
     toast(`${kind.name} ${saved.number} ${editing ? 'saved' : 'created'}.`);
     navigate(`${kind.path}/${saved.id}`, { replace: true });
   });

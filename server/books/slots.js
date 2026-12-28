@@ -11,6 +11,16 @@ export const RESERVATION_MS = 10 * 60 * 1000;
 
 const FREE = `state = 'free', role = NULL, user_id = NULL, claim = NULL, prepared = 0, reserved_for = NULL, reserved_until = NULL`;
 
+/** Keep a database away from everyone, for good. */
+export async function quarantine(tx, slotId, reason) {
+  await tx.run(
+    `UPDATE book_slots SET state = 'free', role = NULL, user_id = NULL, claim = NULL, prepared = 0, reserved_for = NULL, reserved_until = NULL
+     WHERE id = ?`,
+    [slotId],
+  );
+  await tx.run('INSERT OR REPLACE INTO quarantined_slots (slot_id, reason) VALUES (?, ?)', [slotId, reason]);
+}
+
 const poolFull = () => new AppError(503, 'No new accounts can be made at the moment, because all places are taken. Ask the person who runs this app.');
 
 export class SlotPool {
@@ -49,7 +59,7 @@ export class SlotPool {
 
   async takeFree(tx) {
     await this.releaseExpired(tx);
-    const free = await tx.get("SELECT id FROM book_slots WHERE state = 'free' ORDER BY id LIMIT 1");
+    const free = await tx.get("SELECT id FROM book_slots WHERE state = 'free' AND id NOT IN (SELECT slot_id FROM quarantined_slots) ORDER BY id LIMIT 1");
     if (!free) throw poolFull();
     return free.id;
   }
@@ -113,6 +123,9 @@ export class SlotPool {
     await this.db.transaction((tx) => this.releaseExpired(tx));
     const counts = { free: 0, reserved: 0, assigned: 0, wiping: 0 };
     for (const row of await this.db.all('SELECT state, COUNT(*) AS n FROM book_slots GROUP BY state')) counts[row.state] = row.n;
+    // A database that is set aside is not a free place.
+    const aside = await this.db.get("SELECT COUNT(*) AS n FROM book_slots WHERE state = 'free' AND id IN (SELECT slot_id FROM quarantined_slots)");
+    if (aside.n) Object.assign(counts, { free: counts.free - aside.n, quarantined: aside.n });
     return counts;
   }
 }

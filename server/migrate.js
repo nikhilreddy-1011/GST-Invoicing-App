@@ -29,7 +29,7 @@ export async function setVersion(tx, version) {
   if (tx.kind === 'sqlite') await tx.exec(`PRAGMA user_version = ${Number(version)}`);
 }
 
-/** A copy of a file from before the version table, taken before anything in it changes. */
+/** A copy of a file, taken before an upgrade changes anything in it. */
 async function keepCopy(db, version) {
   const dir = path.join(path.dirname(db.file), 'before-migration');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -47,10 +47,8 @@ export async function migrate(db, steps, newest, { copy = true } = {}) {
   if (version !== newest && !steps[version]) {
     throw new Error(`The database has version ${version}, but this app needs version ${newest}.`);
   }
-  if (!recorded && version > 0) {
-    if (copy && db.backupTo && db.file !== ':memory:') await keepCopy(db, version);
-    await db.transaction((tx) => setVersion(tx, version));
-  }
+  if (version > 0 && version !== newest && copy && db.backupTo && db.file !== ':memory:') await keepCopy(db, version);
+  if (!recorded && version > 0) await db.transaction((tx) => setVersion(tx, version));
   while (version !== newest) {
     const step = steps[version];
     if (!step) throw new Error(`The database has version ${version}, but this app needs version ${newest}.`);

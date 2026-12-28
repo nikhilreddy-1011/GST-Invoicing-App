@@ -1,13 +1,43 @@
 # Changelog
 
-## Unreleased (Turso migration, not yet deployed)
+## Unreleased (Turso migration, Phase 7, not yet deployed)
 
-- Turso mode (`DB_DRIVER=turso`, off by default): one central database for logins and a pool of business databases that are made by hand and registered with `scripts/add-database-slots.js`. A database is held before a sign-up code is sent, every business database records its owner, and deleting an account empties its database before it is given out again. Backup and restore are not available in this mode yet.
+### Turso mode (`DB_DRIVER=turso`, off by default)
 
-- The database is used through one asynchronous interface. The app still runs on local SQLite files.
-- The schema version is kept in a `_schema_version` table. Files from 1.3.0 are copied to `before-migration/` once, before the table is added.
-- Fixed: requests arriving at the same moment could save two payments of the full balance, both pay and cancel an invoice, cancel a credit note twice, change a quotation that had just become an invoice, create two customers with one GSTIN, use one emailed code or recovery code twice, or send two codes for one resend.
-- Added a Turso adapter and `scripts/turso-cloud-check.js`. The app does not use Turso yet.
+- One central database for logins, one safety journal database, and a pool of business databases that are made by hand and registered with `scripts/add-database-slots.js`. Every business database records its owner, and deleting an account empties its database before it is given out again.
+- Settings `TURSO_JOURNAL_URL`, `TURSO_JOURNAL_TOKEN` and `RECOVERY_KEY` are now required in this mode.
+- Saves wait in a bounded queue. When too many arrive for one business at once, people are told the app is busy and can save again.
+
+### Safety journal and numbering
+
+- Permanent account numbers, a signed journal with checkpoints, and records of deleted accounts.
+- Invoice, credit note and quotation numbers are reserved in the journal. After numbers may have been lost, a new series starts (`R-01/`, `C-01/`, `Q-01/`), and the monthly summary counts "Numbers not used".
+- New invoices, credit notes, quotations and payments carry a request key, so a form sent again records nothing new.
+
+### Backup and recovery
+
+- `npm run recovery`: encrypted backup sets (central database, journal and every business), `list`, `check`, `verify`, `status`, and restores for one business and for the central database and journal.
+- `restore-lost` brings back a business whose database is empty, damaged or gone (Turso).
+- Restoring a `.db` file in Settings also works with Turso, using one empty database.
+- A Windows script to schedule a daily backup, a backup drill and a secret audit. Setup is in `docs/RECOVERY.md`.
+
+### Database changes
+
+- The central database goes to version 5 and business databases to version 5. Local files are copied to `before-migration/` first. Turso databases are not.
+- An older version of the app cannot open an upgraded database.
+- The database is used through one asynchronous interface. The app still uses local SQLite files by default.
+- The schema version is kept in a `_schema_version` table.
+
+### Fixed
+
+- Requests arriving at the same moment could save two payments of the full balance, both pay and cancel an invoice, cancel a credit note twice, change a quotation that had just become an invoice, create two customers with one GSTIN, use one emailed code or recovery code twice, or send two codes for one resend.
+
+### Not verified or not operational
+
+- `restore-copy` (loading a Turso point-in-time copy) has never been tested.
+- Scheduled backups are not operational: the Windows task has not been installed or tested.
+- With 20 or 50 people saving for one business at once, many are told the app is busy.
+- Turso mode has not been deployed to a host.
 
 ## 1.3.0
 

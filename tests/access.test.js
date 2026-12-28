@@ -311,6 +311,9 @@ it('moves the login and invoices of version 1.0 to an account, once', async () =
   await old.db.run('INSERT INTO users VALUES (1, ?, ?)', ['Nikhil', `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`]);
   // Undo what later versions added.
   await old.db.exec('DROP TABLE quotation_lines; DROP TABLE quotations; DROP TABLE activity');
+  for (const table of ['request_receipts', 'skipped_numbers', 'recovery_series', 'maintenance', 'data_generation']) await old.db.exec(`DROP TABLE ${table}`);
+  for (const { name } of await old.db.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'guard_%'"))
+    await old.db.exec(`DROP TRIGGER ${name}`);
   await old.db.exec('ALTER TABLE business DROP COLUMN quotation_prefix; ALTER TABLE business DROP COLUMN locked_until');
   // Files of version 1.0 had no version table.
   await old.db.exec('DROP TABLE _schema_version; PRAGMA user_version = 1');

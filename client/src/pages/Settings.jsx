@@ -264,7 +264,7 @@ function BackupSection() {
         Download backup
       </a>
       <h3>Restore a backup</h3>
-      <p>Restoring replaces everything in your book. The current data is first saved in the before-restore folder on the server.</p>
+      <p>Restoring replaces everything in your book. The current data is kept on the server first, so that it can be recovered.</p>
       <label className="button file-button">
         <DatabaseBackup aria-hidden="true" />
         Choose backup file

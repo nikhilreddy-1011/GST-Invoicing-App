@@ -2,6 +2,7 @@ import { conflict, invalid, invalidField, notFound } from '../errors.js';
 import { formatQuantity, formatRupees, mulDivRound } from '../../shared/money.js';
 import { creditNoteDeadline, formatDate } from '../../shared/dates.js';
 import { record } from './activity.js';
+import { receiptFor, saveReceipt } from '../recovery/numbering.js';
 import { requireBusiness } from './business.js';
 import { getInvoice } from './invoices.js';
 import { takeNextNumber } from './numbering.js';
@@ -102,6 +103,8 @@ export function creditLine(line, qtyMilli, credited) {
 
 export async function createCreditNote(db, input, today) {
   return await db.transaction(async (tx) => {
+    const done = await receiptFor(tx, 'credit_note');
+    if (done) return await getCreditNote(tx, done, today);
     const business = await requireBusiness(tx);
     const invoice = await getInvoice(tx, input.invoiceId, today);
     if (invoice.state === 'cancelled') throw conflict('A cancelled invoice cannot have a credit note.');
@@ -158,6 +161,7 @@ export async function createCreditNote(db, input, today) {
        VALUES (@creditNoteId, @invoiceLineId, @qtyMilli, @taxable, @cgst, @sgst, @igst, @total)`;
     await tx.batch(lines.map((line) => ({ sql: insertLineSql, params: { ...line, creditNoteId } })));
     await record(tx, 'Credit note created', number, `For ${invoice.number}, ${formatRupees(sum('total') + roundOff)}. ${input.reason}`);
+    await saveReceipt(tx, 'credit_note', creditNoteId);
     return await getCreditNote(tx, creditNoteId, today);
   });
 }

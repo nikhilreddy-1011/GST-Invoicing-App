@@ -53,18 +53,28 @@ export async function mustNotOpen(connect, url, authToken, what) {
 export async function registerSlot(pool, connect, centralUrl, { name, url, token }) {
   if (!isRemoteAddress(url)) throw new Error(`${name}: the address must start with libsql:// or https://.`);
   if (sameDatabase(url, centralUrl)) throw new Error(`${name} is the central database. A business database must be a separate one.`);
-  const slots = await pool.db.all('SELECT name, url, token_sealed FROM book_slots ORDER BY id');
+  const slots = await pool.db.all(`SELECT name, url, token_sealed, id IN (SELECT slot_id FROM quarantined_slots) AS aside FROM book_slots ORDER BY id`);
   const known = slots.find((slot) => slot.url === url);
   const others = slots.filter((slot) => slot !== known);
   const twin = others.find((slot) => sameDatabase(slot.url, url));
   if (twin) throw new Error(`${name} is the same database as ${twin.name}.`);
 
-  await mustOpen(connect, url, token, `the token of ${name} opens its own database`, async (db) => {
-    if (!known && (await userObjects(db)).length) throw new Error('It is not empty. Only a new, empty database can be added.');
-  });
+  try {
+    await mustOpen(connect, url, token, `the token of ${name} opens its own database`, async (db) => {
+      if (!known && (await userObjects(db)).length) throw new Error('It is not empty. Only a new, empty database can be added.');
+    });
+  } catch (error) {
+    // A database that was set aside may be gone for good. It must not stop the others from being added.
+    if (known?.aside) return 'set aside and not answering, left as it is';
+    throw error;
+  }
   await mustNotOpen(connect, centralUrl, token, `the token of ${name} cannot open the central database`);
   for (const other of others) {
-    await mustNotOpen(connect, other.url, token, `the token of ${name} cannot open ${other.name}`);
+    await mustNotOpen(connect, other.url, token, `the token of ${name} cannot open ${other.name}`).catch((error) => {
+      // For a database that was set aside and does not answer there is nothing to check. If it
+      // opens, that is still refused.
+      if (!other.aside || !error.message.startsWith('Could not check')) throw error;
+    });
     await mustNotOpen(connect, url, pool.token(other), `the token of ${other.name} cannot open ${name}`);
   }
   return pool.register({ name, url, token });

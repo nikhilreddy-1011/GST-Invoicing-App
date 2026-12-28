@@ -22,10 +22,29 @@ async function main() {
   const config = loadConfig();
   // New files can be read only by the user who runs the app.
   process.umask(0o077);
-  const accounts = await Accounts.open(config.dataDir, { turso: config.turso && { ...config.turso, logger } });
+  const mailer = new Mailer(config.mail, { logger });
+  // A copy of each deletion record outside the database provider. It is evidence, so a failed email does not stop a deletion.
+  const notify =
+    config.recovery?.email &&
+    (async ({ account, at, n, mac }) => {
+      const text = `An account was deleted.\n\nAccount: ${account}\nTime: ${at}\nJournal entry: ${n}\nSignature: ${mac}\n\nKeep this email.`;
+      await mailer
+        .send({ to: config.recovery.email, subject: 'GST Invoicing deletion record', text })
+        .catch(() => logger.warn('The deletion record could not be emailed', { account }));
+    });
+  const recovery = config.recovery && { key: config.recovery.key, notify, logger };
+  const accounts = await Accounts.open(config.dataDir, { turso: config.turso && { ...config.turso, logger }, recovery });
   // Deletions that were interrupted are finished before new requests arrive.
   await accounts.remote?.recover();
-  const mailer = new Mailer(config.mail, { logger });
+  await accounts.reconcileDeletions();
+  const tidy = async () => {
+    await accounts.remote?.tidyRestores();
+    await accounts.reconcileDeletions();
+    const places = await accounts.pool?.counts();
+    if (places && places.free <= 5) logger.warn('Few empty databases are left. Add more, see docs/RECOVERY.md', { free: places.free });
+  };
+  await tidy().catch((error) => logger.warn('The daily tidy-up failed', { reason: scrub(error.message) }));
+  setInterval(() => tidy().catch((error) => logger.warn('The daily tidy-up failed', { reason: scrub(error.message) })), 24 * 60 * 60 * 1000).unref();
   await createAccountFromEnvironment(accounts, config);
 
   const { trustProxy, allowSignUp, appUrl, localTestCode, logClientIp } = config;

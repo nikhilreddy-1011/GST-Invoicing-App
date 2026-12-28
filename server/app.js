@@ -12,6 +12,7 @@ import { AppError, conflict, invalid, notFound } from './errors.js';
 import { AttemptLimiter } from './accounts.js';
 import { sessionUserId } from './auth.js';
 import { scrub } from './books/secrets.js';
+import { withRequest } from './recovery/numbering.js';
 import { addAccountRoutes, addPublicRoutes } from './routes/access.js';
 import * as v from './validation.js';
 import * as customers from './services/customers.js';
@@ -105,6 +106,18 @@ export function createApp({
     return next();
   });
 
+  // The key is made once per filled-in form, so sending a create request again adds nothing.
+  const keyOf = (req) => {
+    const requestId = req.get('X-Request-Key') ?? '';
+    if (requestId && !/^[A-Za-z0-9-]{16,64}$/.test(requestId)) throw invalid('Reload the page and try again.');
+    return requestId;
+  };
+  // A create request that takes a document number.
+  const numbered = async (req, work) => {
+    const requestId = keyOf(req);
+    return withRequest({ ledger: await accounts.ledger(req.user.id), requestId, payload: req.body }, work);
+  };
+
   app.get('/api/dashboard', async (req, res) => res.json(await getDashboard(req.book.db, clock())));
 
   app.get('/api/business', async (req, res) => {
@@ -157,7 +170,8 @@ export function createApp({
     res.json(await invoices.listInvoices(req.book.db, v.parse(v.invoiceFilterSchema, req.query), clock()));
   });
   app.post('/api/invoices', async (req, res) => {
-    const invoice = await invoices.createInvoice(req.book.db, v.parse(v.invoiceSchema, req.body), clock());
+    const input = v.parse(v.invoiceSchema, req.body);
+    const invoice = await numbered(req, () => invoices.createInvoice(req.book.db, input, clock()));
     logger.info('Invoice created', { number: invoice.number });
     res.status(201).json(invoice);
   });
@@ -196,7 +210,8 @@ export function createApp({
     res.json(await quotations.listQuotations(req.book.db, v.parse(v.quotationFilterSchema, req.query), clock()));
   });
   app.post('/api/quotations', async (req, res) => {
-    res.status(201).json(await quotations.createQuotation(req.book.db, v.parse(v.quotationSchema, req.body), clock()));
+    const input = v.parse(v.quotationSchema, req.body);
+    res.status(201).json(await numbered(req, () => quotations.createQuotation(req.book.db, input, clock())));
   });
   app.get('/api/quotations/:id', async (req, res) => res.json(await quotations.getQuotation(req.book.db, req.id, clock())));
   app.put('/api/quotations/:id', async (req, res) => {
@@ -214,7 +229,8 @@ export function createApp({
     res.json(await creditNotes.listCreditNotes(req.book.db, v.parse(v.documentFilterSchema, req.query)));
   });
   app.post('/api/credit-notes', async (req, res) => {
-    const note = await creditNotes.createCreditNote(req.book.db, v.parse(v.creditNoteSchema, req.body), clock());
+    const input = v.parse(v.creditNoteSchema, req.body);
+    const note = await numbered(req, () => creditNotes.createCreditNote(req.book.db, input, clock()));
     logger.info('Credit note created', { number: note.number });
     res.status(201).json(note);
   });
@@ -231,7 +247,9 @@ export function createApp({
     res.json(await payments.listPayments(req.book.db, v.parse(v.documentFilterSchema, req.query)));
   });
   app.post('/api/payments', async (req, res) => {
-    res.status(201).json(await payments.recordPayment(req.book.db, v.parse(v.paymentSchema, req.body), clock()));
+    const input = v.parse(v.paymentSchema, req.body);
+    const save = () => payments.recordPayment(req.book.db, input, clock());
+    res.status(201).json(await withRequest({ requestId: keyOf(req), payload: req.body }, save));
   });
   app.delete('/api/payments/:id', async (req, res) => {
     await payments.removePayment(req.book.db, req.id);
@@ -316,16 +334,18 @@ export function createApp({
     await record(req.book.db, 'Backup downloaded', 'All data');
   });
   app.post('/api/restore', async (req, res) => {
-    // A cloud book refuses here, before the file is received.
-    req.book.assertBackupsAvailable?.();
     const upload = path.join(req.book.dataDir, `upload-${randomUUID()}.tmp`);
     try {
       // Straight to disk: a large file must not fill the memory.
       await pipeline(req, limitBytes(MAX_BACKUP_BYTES), createWriteStream(upload, { mode: 0o600 }));
       await req.book.restore(upload);
+      // A cloud restore switches to another database, so the book is opened again.
+      req.book = await accounts.book(req.user.id);
       await record(req.book.db, 'Backup restored', 'All data');
+      await accounts.noteSecurity(req.user.id, 'backup restored');
     } finally {
-      await rm(upload, { force: true });
+      // A failure to tidy up must not take the place of the real error.
+      await rm(upload, { force: true }).catch((error) => logger.warn('An uploaded file could not be removed', { code: error.code }));
     }
     logger.info('Backup restored');
     res.status(204).end();
@@ -417,6 +437,18 @@ function handleErrors(logger, accounts) {
     }
     if (error.type === 'entity.parse.failed') {
       res.status(400).json({ message: 'The request is not valid JSON.', fields: {} });
+      return;
+    }
+    // Raised by the database itself while a backup is being copied, see migrations/book-4.sql.
+    if (String(error.message).includes('maintenance in progress')) {
+      res.set('Retry-After', '30');
+      res.status(503).json({ message: 'A backup is running. Nothing was saved. Try again in a moment.', fields: {} });
+      return;
+    }
+    // The database itself refused because another write holds it.
+    if (error.kind === 'busy') {
+      res.set('Retry-After', '5');
+      res.status(503).json({ message: 'The system is busy. Wait a few seconds and try again.', fields: {} });
       return;
     }
     if (error.kind === 'network') {

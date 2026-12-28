@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { line, startReadyApp, TODAY } from './helpers.js';
+import { line, startReadyApp, TODAY, startApp, LOGIN } from './helpers.js';
 
 describe('Invoices', () => {
   let app;
@@ -164,6 +167,35 @@ describe('Payments and credit notes', () => {
     assert.equal((await pay(invoice, 1)).status, 409);
     await app.send('DELETE', `/api/payments/${paid.payments[0].id}`);
     assert.equal((await app.send('GET', `/api/invoices/${invoice.id}`)).body.balance, 5000);
+  });
+
+  it('records a payment once, however often the same form is sent, also after a restart of the server', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'gst-pay-'));
+    let own = await startReadyApp({}, { dir, keepDir: true });
+    try {
+      const { body: invoice } = await own.invoice(own.local, [line()]);
+      const form = { invoiceId: invoice.id, amountPaise: 5000, paymentDate: TODAY, mode: 'upi' };
+      const key = { 'X-Request-Key': 'p'.repeat(32) };
+      const send = (body = form) => own.send('POST', '/api/payments', body, key);
+      const replies = await Promise.all([send(), send(), send()]);
+      assert.deepEqual(
+        replies.map((reply) => [reply.status, reply.body.balance]),
+        Array(3).fill([201, 6800]),
+      );
+      assert.equal((await send({ ...form, amountPaise: 1000 })).status, 409, 'the same key with other details');
+
+      await own.stop();
+      own = await startApp({ dir, keepDir: true });
+      assert.equal((await own.login(LOGIN)).status, 200);
+      assert.equal((await send()).body.payments.length, 1);
+      // Removed as a mistake: an old copy of the request must not bring it back.
+      const paymentId = (await send()).body.payments[0].id;
+      await own.send('DELETE', `/api/payments/${paymentId}`);
+      assert.equal((await send()).body.payments.length, 0);
+    } finally {
+      await own.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('becomes overdue the day after the due date', async () => {

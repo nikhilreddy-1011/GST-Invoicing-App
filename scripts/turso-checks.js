@@ -24,6 +24,9 @@ const COPIED = [
   'credit_notes',
   'credit_note_lines',
   'activity',
+  'request_receipts',
+  'skipped_numbers',
+  'recovery_series',
 ];
 /** Columns that hold the moment of writing, which differs between two databases. */
 const CLOCK = new Set(['at', 'created_at', 'updated_at']);
@@ -40,7 +43,7 @@ const contents = async (db) => {
 /** The only things these checks make. Nothing outside these lists is ever dropped. */
 const MADE_VIEWS = ['invoice_balances'];
 // Children before parents, and the marker last.
-const MADE_TABLES = ['child', 'things', ...[...COPIED].reverse(), 'counters_new', '_schema_version', 'gst_cloud_check'];
+const MADE_TABLES = ['child', 'things', ...[...COPIED].reverse(), 'counters_new', 'maintenance', 'data_generation', '_schema_version', 'gst_cloud_check'];
 
 /** Call only for a database that was empty before the checks began. */
 export async function wipe(db) {

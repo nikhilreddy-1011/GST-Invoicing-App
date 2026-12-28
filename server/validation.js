@@ -66,7 +66,9 @@ const prefix = (label) =>
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^[A-Z0-9-]{1,4}$/, `The ${label} prefix has 1 to 4 letters, digits or hyphens.`);
+    .regex(/^[A-Z0-9-]{1,4}$/, `The ${label} prefix has 1 to 4 letters, digits or hyphens.`)
+    // Kept for the new number series that a data recovery starts.
+    .refine((value) => !/^[RCQ]-/.test(value), `The ${label} prefix cannot start with R-, C- or Q-.`);
 
 const emailAddress = z
   .string({ error: 'Enter your email address.' })

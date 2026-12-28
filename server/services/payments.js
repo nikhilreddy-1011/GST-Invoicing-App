@@ -2,6 +2,7 @@ import { conflict, invalidField, notFound } from '../errors.js';
 import { formatRupees } from '../../shared/money.js';
 import { formatDate } from '../../shared/dates.js';
 import { record } from './activity.js';
+import { receiptFor, saveReceipt } from '../recovery/numbering.js';
 import { getInvoice } from './invoices.js';
 import { Filter, likePattern, PAGE_SIZE } from './search.js';
 
@@ -29,6 +30,9 @@ export async function listPayments(db, filters) {
 
 export async function recordPayment(db, input, today) {
   return await db.transaction(async (tx) => {
+    // Sent before: answer with the invoice as it is now and record nothing. Checked under the
+    // write lock, so an earlier attempt has either been saved by now or never will be.
+    if (await receiptFor(tx, 'payment')) return await getInvoice(tx, input.invoiceId, today);
     const invoice = await getInvoice(tx, input.invoiceId, today);
     if (invoice.state === 'cancelled') throw conflict('A cancelled invoice cannot take a payment.');
     if (invoice.balance <= 0) throw conflict('Nothing is due on this invoice.');
@@ -39,11 +43,12 @@ export async function recordPayment(db, input, today) {
     if (input.amountPaise > invoice.balance) {
       throw invalidField('amountPaise', `Only ${formatRupees(invoice.balance)} is due on this invoice.`);
     }
-    await tx.run(
+    const { lastInsertRowid } = await tx.run(
       `INSERT INTO payments (invoice_id, payment_date, amount, mode, reference)
        VALUES (@invoiceId, @paymentDate, @amountPaise, @mode, @reference)`,
       input,
     );
+    await saveReceipt(tx, 'payment', lastInsertRowid);
     await record(tx, 'Payment recorded', invoice.number, `${formatRupees(input.amountPaise)} on ${formatDate(input.paymentDate)}`);
     return await getInvoice(tx, invoice.id, today);
   });
