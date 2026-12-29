@@ -108,8 +108,26 @@ function fast2Sms({ apiKey, otpId }, { fetch, logger }) {
   };
 }
 
-export function createSms({ provider, apiKey, otpId } = {}, { fetch = globalThis.fetch, logger = silentLogger } = {}) {
-  if (provider === 'mock') return mockSms();
+/**
+ * The public demo: the mock for any visitor. It keeps the name `mock`, so that a number proved
+ * here counts for nothing once the app uses Fast2SMS.
+ */
+function demoSms() {
+  return {
+    name: 'mock',
+    demo: true,
+    delivery: 'demo',
+    assertReady() {},
+    async send() {},
+    async resend() {},
+    async verify(_phone, code) {
+      return code === MOCK_SMS_CODE ? 'ok' : 'wrong';
+    },
+  };
+}
+
+export function createSms({ provider, apiKey, otpId, demo } = {}, { fetch = globalThis.fetch, logger = silentLogger } = {}) {
+  if (provider === 'mock') return demo ? demoSms() : mockSms();
   if (provider === 'fast2sms') return fast2Sms({ apiKey, otpId }, { fetch, logger });
   return noSms;
 }

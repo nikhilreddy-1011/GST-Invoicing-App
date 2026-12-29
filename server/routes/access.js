@@ -37,7 +37,8 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   const countAttempt = (req, kind) => attemptsPerConnection.reserve(`${kind}-from:${req.ip}`, 'Too many attempts from this connection.');
 
   const phoneCodes = new PhoneCodes(accounts.db, sms, { now });
-  const smsPerConnection = new AttemptLimiter(accounts.db, { max: 10, lockMs: HOUR_MS, now });
+  // Visitors of the demo can all appear to come from one address, and its SMS cost nothing.
+  const smsPerConnection = new AttemptLimiter(accounts.db, { max: sms.demo ? 60 : 10, lockMs: HOUR_MS, now });
   const smsPerNumber = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
   const smsPerRequester = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
   // The most this app may spend in one day, however many people or addresses ask.
@@ -128,6 +129,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       hasAccounts: await accounts.any(),
       allowSignUp: allowSignUp && mailer.usable,
       sendsEmail: mailer.sends,
+      demoMode: Boolean(sms.demo),
     });
   });
 

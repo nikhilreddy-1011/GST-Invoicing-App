@@ -16,6 +16,15 @@ const HOSTING_VARIABLES = [
 ];
 const TURSO_VARIABLES = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'TURSO_JOURNAL_URL', 'TURSO_JOURNAL_TOKEN'];
 
+/** The demo ignores DATA_DIR, and its folder may not be inside one that holds other data. */
+function demoDataDir(env) {
+  const demo = path.resolve(ROOT, env.DEMO_DATA_DIR || 'data-demo');
+  const others = ['data', 'data-dev', env.DATA_DIR].filter(Boolean).map((dir) => path.resolve(ROOT, dir));
+  const inside = (dir) => !path.relative(dir, demo).startsWith('..') && !path.isAbsolute(path.relative(dir, demo));
+  if (others.some(inside)) throw new Error('DEMO_DATA_DIR must be a folder of its own, outside DATA_DIR, data and data-dev.');
+  return demo;
+}
+
 /** Where people open the app, without a slash at the end. */
 function appUrl(env, port, hosted) {
   if (!env.APP_URL) {
@@ -56,10 +65,12 @@ export function loadConfig(env = process.env) {
   // below gives the same answer when it is tested on Windows.
   const renderDir = env.DATA_DIR?.startsWith('/') ? path.posix.resolve(env.DATA_DIR) : '';
   // Render forgets every file outside its disk at each deploy, so refuse to put the books there.
-  if (env.RENDER && !cloud && !renderDir.startsWith('/var/data/')) {
+  if (env.RENDER && !cloud && env.DEMO_MODE !== 'true' && !renderDir.startsWith('/var/data/')) {
     throw new Error('On Render, attach a disk at /var/data and set DATA_DIR=/var/data/gst-invoicing.');
   }
-  const dataDir = env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
+  // The public demo: mock SMS for anyone, with data of its own that may be lost at any time.
+  const demoMode = env.DEMO_MODE === 'true';
+  const dataDir = demoMode ? demoDataDir(env) : env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
   const proxyHops = Number(env.PROXY_HOPS || 1);
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smsDailyLimit = Number(env.SMS_DAILY_LIMIT || 100);
@@ -83,7 +94,17 @@ export function loadConfig(env = process.env) {
     ].filter(Boolean);
     if (found.length) throw new Error(`LOCAL_TEST_MODE works only on your own computer with local data: ${found.join(', ')}. Remove LOCAL_TEST_MODE.`);
   }
-  if (smsProvider === 'mock' && !localTest) {
+  if (demoMode) {
+    const found = [
+      smsProvider !== 'mock' && 'SMS_PROVIDER is not mock',
+      localTest && 'LOCAL_TEST_MODE is true',
+      cloud && 'DB_DRIVER is turso',
+      TURSO_VARIABLES.find((name) => env[name]) && `${TURSO_VARIABLES.find((name) => env[name])} is set`,
+      (env.FAST2SMS_API_KEY || env.FAST2SMS_OTP_ID) && 'a Fast2SMS setting is set',
+    ].filter(Boolean);
+    if (found.length) throw new Error(`DEMO_MODE cannot start: ${found.join(', ')}.`);
+  }
+  if (smsProvider === 'mock' && !localTest && !demoMode) {
     throw new Error('SMS_PROVIDER=mock also needs LOCAL_TEST_MODE=true and NODE_ENV=development, on your own computer only. Use SMS_PROVIDER=fast2sms.');
   }
   const proxySecret = env.PROXY_SECRET || null;
@@ -91,6 +112,7 @@ export function loadConfig(env = process.env) {
   return {
     port,
     dataDir,
+    demoMode,
     // null keeps the books in local files.
     turso: cloud
       ? {
@@ -115,7 +137,7 @@ export function loadConfig(env = process.env) {
     localTestCode: localTest,
     proxySecret,
     // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
-    sms: { provider: smsProvider, apiKey: env.FAST2SMS_API_KEY || null, otpId: env.FAST2SMS_OTP_ID || null },
+    sms: { provider: smsProvider, apiKey: env.FAST2SMS_API_KEY || null, otpId: env.FAST2SMS_OTP_ID || null, demo: demoMode },
     mail: {
       resendApiKey: env.RESEND_API_KEY || null,
       domain: env.MAIL_DOMAIN || 'gstinvoice.learniq.study',

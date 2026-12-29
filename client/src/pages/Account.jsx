@@ -8,6 +8,7 @@ import { Dialog } from '../components/Dialog.jsx';
 import { dateTime, Loaded, Pager } from '../components/display.jsx';
 import { FormActions, FormError, PasswordField, TextField } from '../components/forms.jsx';
 import { useToast } from '../components/Toast.jsx';
+import DemoNotice from '../components/DemoNotice.jsx';
 
 export function ProfileForm() {
   const session = useLoad('/session');
@@ -85,6 +86,7 @@ function PhoneFields({ user, onVerified }) {
         )}
       </p>
       <p>You can sign in with your email address. A verified number can be used instead; the code still goes to your email.</p>
+      {user.demoMode && <DemoNotice />}
       <form
         noValidate
         onSubmit={(event) => {
@@ -116,6 +118,7 @@ function PhoneFields({ user, onVerified }) {
       <AnimatePresence>
         {request && (
           <Dialog title="Verify your phone number" onClose={() => setRequest(null)}>
+            {user.demoMode && <DemoNotice />}
             <CodeForm
               sms
               request={request}

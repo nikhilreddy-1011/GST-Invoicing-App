@@ -8,6 +8,7 @@ import { Brand } from '../components/Brand.jsx';
 import { CodeForm } from '../components/CodeForm.jsx';
 import { FormError, NewPasswordField, PasswordField, TextField } from '../components/forms.jsx';
 import { Segmented } from '../components/Segmented.jsx';
+import DemoNotice from '../components/DemoNotice.jsx';
 
 const MODES = [
   { value: 'sign-in', label: 'Sign in' },
@@ -43,6 +44,7 @@ export function AccessPage({ session, onDone, notice }) {
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={step} {...SWAP}>
               {step === 'sign-in' && <SignIn {...{ login, setLogin, onDone }} notice={message} onForgot={() => setMode('recover')} />}
+              {step === 'sign-up' && session.demoMode && <DemoNotice />}
               {step === 'sign-up' && <SignUp {...{ login, setLogin }} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
               {step === 'recover' && (
                 <Recover {...{ login, setLogin }} onRecovered={(code) => setRecovery({ code, signedIn: false })} onBack={() => setMode('sign-in')} />
