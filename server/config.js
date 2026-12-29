@@ -16,12 +16,17 @@ const HOSTING_VARIABLES = [
 ];
 const TURSO_VARIABLES = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'TURSO_JOURNAL_URL', 'TURSO_JOURNAL_TOKEN'];
 
-/** The demo ignores DATA_DIR, and its folder may not be inside one that holds other data. */
+/** The demo ignores DATA_DIR. Its folder may not be inside, or around, one that holds other data. */
 function demoDataDir(env) {
   const demo = path.resolve(ROOT, env.DEMO_DATA_DIR || 'data-demo');
   const others = ['data', 'data-dev', env.DATA_DIR].filter(Boolean).map((dir) => path.resolve(ROOT, dir));
-  const inside = (dir) => !path.relative(dir, demo).startsWith('..') && !path.isAbsolute(path.relative(dir, demo));
-  if (others.some(inside)) throw new Error('DEMO_DATA_DIR must be a folder of its own, outside DATA_DIR, data and data-dev.');
+  const inside = (child, parent) => {
+    const way = path.relative(parent, child);
+    return way !== '..' && !way.startsWith(`..${path.sep}`) && !path.isAbsolute(way);
+  };
+  if (others.some((other) => inside(demo, other) || inside(other, demo))) {
+    throw new Error('DEMO_DATA_DIR must be a folder of its own, apart from DATA_DIR, data and data-dev.');
+  }
   return demo;
 }
 
@@ -45,14 +50,17 @@ export function loadConfig(env = process.env) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`PORT must be a number from 0 to 65535, not "${env.PORT}".`);
   }
-  const admin = [env.ADMIN_USERNAME, env.ADMIN_EMAIL, env.ADMIN_PASSWORD].filter(Boolean).length;
+  // The public demo: mock SMS for anyone, with data of its own that may be lost at any time. It can be
+  // switched on over a real setup, so the database, recovery, admin and SMS settings are then not read.
+  const demoMode = env.DEMO_MODE === 'true';
+  const admin = demoMode ? 0 : [env.ADMIN_USERNAME, env.ADMIN_EMAIL, env.ADMIN_PASSWORD].filter(Boolean).length;
   if (admin !== 0 && admin !== 3) {
     throw new Error('Set ADMIN_USERNAME, ADMIN_EMAIL and ADMIN_PASSWORD together, or none of them.');
   }
   if (env.SMTP_HOST && !env.RESEND_API_KEY && !env.MAIL_FROM) throw new Error('Set MAIL_FROM to the address that emails come from.');
   const hosted = env.TRUST_PROXY === 'true' || Boolean(env.VERCEL || env.RENDER);
   const production = env.NODE_ENV === 'production';
-  const driver = env.DB_DRIVER || 'sqlite';
+  const driver = (!demoMode && env.DB_DRIVER) || 'sqlite';
   if (!['sqlite', 'turso'].includes(driver)) throw new Error('DB_DRIVER must be sqlite or turso.');
   const cloud = driver === 'turso';
   if (cloud && !(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN && env.TURSO_TOKEN_KEY)) {
@@ -65,18 +73,16 @@ export function loadConfig(env = process.env) {
   // below gives the same answer when it is tested on Windows.
   const renderDir = env.DATA_DIR?.startsWith('/') ? path.posix.resolve(env.DATA_DIR) : '';
   // Render forgets every file outside its disk at each deploy, so refuse to put the books there.
-  if (env.RENDER && !cloud && env.DEMO_MODE !== 'true' && !renderDir.startsWith('/var/data/')) {
+  if (env.RENDER && !cloud && !demoMode && !renderDir.startsWith('/var/data/')) {
     throw new Error('On Render, attach a disk at /var/data and set DATA_DIR=/var/data/gst-invoicing.');
   }
-  // The public demo: mock SMS for anyone, with data of its own that may be lost at any time.
-  const demoMode = env.DEMO_MODE === 'true';
   const dataDir = demoMode ? demoDataDir(env) : env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
   const proxyHops = Number(env.PROXY_HOPS || 1);
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smsDailyLimit = Number(env.SMS_DAILY_LIMIT || 100);
   if (!Number.isInteger(smsDailyLimit) || smsDailyLimit < 1) throw new Error('SMS_DAILY_LIMIT must be a whole number of at least 1.');
   const smtpPort = Number(env.SMTP_PORT || 587);
-  const smsProvider = env.SMS_PROVIDER || null;
+  const smsProvider = demoMode ? 'mock' : env.SMS_PROVIDER || null;
   if (![null, 'mock', 'fast2sms'].includes(smsProvider)) throw new Error('SMS_PROVIDER must be fast2sms or mock.');
   const address = appUrl(env, port, hosted);
   // Test codes must never prove anything about a real account. They have to be asked for, and the
@@ -94,16 +100,7 @@ export function loadConfig(env = process.env) {
     ].filter(Boolean);
     if (found.length) throw new Error(`LOCAL_TEST_MODE works only on your own computer with local data: ${found.join(', ')}. Remove LOCAL_TEST_MODE.`);
   }
-  if (demoMode) {
-    const found = [
-      smsProvider !== 'mock' && 'SMS_PROVIDER is not mock',
-      localTest && 'LOCAL_TEST_MODE is true',
-      cloud && 'DB_DRIVER is turso',
-      TURSO_VARIABLES.find((name) => env[name]) && `${TURSO_VARIABLES.find((name) => env[name])} is set`,
-      (env.FAST2SMS_API_KEY || env.FAST2SMS_OTP_ID) && 'a Fast2SMS setting is set',
-    ].filter(Boolean);
-    if (found.length) throw new Error(`DEMO_MODE cannot start: ${found.join(', ')}.`);
-  }
+  if (demoMode && localTest) throw new Error('DEMO_MODE cannot start: LOCAL_TEST_MODE is true.');
   if (smsProvider === 'mock' && !localTest && !demoMode) {
     throw new Error('SMS_PROVIDER=mock also needs LOCAL_TEST_MODE=true and NODE_ENV=development, on your own computer only. Use SMS_PROVIDER=fast2sms.');
   }
@@ -123,7 +120,7 @@ export function loadConfig(env = process.env) {
         }
       : null,
     // Signs the safety journal and encrypts backups. Without it local books work as before.
-    recovery: env.RECOVERY_KEY ? { key: readRecoveryKey(env.RECOVERY_KEY), email: env.RECOVERY_EMAIL || null } : null,
+    recovery: !demoMode && env.RECOVERY_KEY ? { key: readRecoveryKey(env.RECOVERY_KEY), email: env.RECOVERY_EMAIL || null } : null,
     // How many proxies stand in front of the app, or false for none.
     trustProxy: env.TRUST_PROXY === 'true' && proxyHops,
     logClientIp: env.LOG_CLIENT_IP === 'true',
@@ -137,7 +134,12 @@ export function loadConfig(env = process.env) {
     localTestCode: localTest,
     proxySecret,
     // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
-    sms: { provider: smsProvider, apiKey: env.FAST2SMS_API_KEY || null, otpId: env.FAST2SMS_OTP_ID || null, demo: demoMode },
+    sms: {
+      provider: smsProvider,
+      apiKey: (!demoMode && env.FAST2SMS_API_KEY) || null,
+      otpId: (!demoMode && env.FAST2SMS_OTP_ID) || null,
+      demo: demoMode,
+    },
     mail: {
       resendApiKey: env.RESEND_API_KEY || null,
       domain: env.MAIL_DOMAIN || 'gstinvoice.learniq.study',

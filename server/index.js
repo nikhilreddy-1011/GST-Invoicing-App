@@ -63,7 +63,7 @@ async function main() {
     logger.info(`GST Invoicing ${VERSION} is running at http://localhost:${server.address().port}`, { dataDir: config.dataDir });
     if (!mailer.usable) logger.warn('Set RESEND_API_KEY. Until then nobody can sign up or sign in, because the app cannot send codes');
     else if (!mailer.sends) logger.warn('Email is not set up. Confirmation codes appear here in the terminal');
-    if (config.demoMode) logger.warn('PUBLIC DEMO MODE: anyone can verify any phone number with 123456. No SMS is sent. Never keep real data here');
+    if (config.demoMode) logger.warn('PUBLIC DEMO MODE: anyone can verify any phone number with 123456. No SMS is sent. Turso is not used. Never keep real data here');
     else if (config.sms.provider === 'mock') logger.warn('SMS test mode: no SMS is sent. The code is 123456, only in a browser on this computer');
     else if (!config.sms.provider) logger.warn('SMS_PROVIDER is not set, so no phone number can be verified and nobody can sign up');
     else if (!config.sms.apiKey || !config.sms.otpId) logger.warn('Set FAST2SMS_API_KEY and FAST2SMS_OTP_ID. Until then no phone number can be verified');
