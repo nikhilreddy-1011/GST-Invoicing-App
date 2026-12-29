@@ -195,7 +195,7 @@ describe('sign-in steps that arrive at the same moment', () => {
   it('lets a recovery code work once', async () => {
     const app = await startApp();
     const { body } = await app.signUp(OWNER);
-    const recover = (newPassword) => app.accounts.recover({ login: OWNER.username, recoveryCode: body.recoveryCode, newPassword });
+    const recover = (newPassword) => app.accounts.recover({ login: OWNER.email, recoveryCode: body.recoveryCode, newPassword });
     const outcome = await results(recover('first new password'), recover('second new password'));
     assert.equal(succeeded(outcome), 1, String(outcome));
     await app.stop();

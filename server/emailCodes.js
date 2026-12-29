@@ -49,7 +49,7 @@ export class EmailCodes {
 
   /** What the browser needs to show the next step. Never contains an emailed code. */
   challenge(id, extra = {}) {
-    return { challenge: id, resendAfterSeconds: RESEND_AFTER_SECONDS, delivery: this.mailer.sends ? 'email' : 'terminal', ...extra };
+    return { challenge: id, resendAfterSeconds: RESEND_AFTER_SECONDS, expiresInSeconds: CODE_MINUTES * 60, delivery: this.mailer.sends ? 'email' : 'terminal', ...extra };
   }
 
   /** `fixedCode` is only for testing on the developer's own computer: nothing is sent. */
@@ -99,12 +99,14 @@ export class EmailCodes {
     // The old code may have been used while we were busy.
     if (renewed.changes !== 1) throw new AppError(410, 'This request has expired. Start again.');
     if (fixed) return this.challenge(id, { delivery: 'development' });
-    await this.mailer.sendCode(row.email, row.purpose, code);
+    // A sign up for an address that already has an account gets the notice again, never a code.
+    if (JSON.parse(row.payload_json).taken) await this.mailer.sendAccountExists(row.email);
+    else await this.mailer.sendCode(row.email, row.purpose, code);
     return this.challenge(id);
   }
 
   /** Use up a code. Each try is counted before it is compared. */
-  async redeem(id, purpose, code, userId = null) {
+  async redeem(id, purpose, code, userId = null, alongside = async () => {}) {
     const { row, refusal } = await this.db.transaction(async (tx) => {
       await tx.run('UPDATE email_codes SET tries = tries + 1 WHERE id = ?', [id]);
       const found = await tx.get('SELECT * FROM email_codes WHERE id = ? AND purpose = ? AND expires_at > ?', [id, purpose, this.now()]);
@@ -115,6 +117,8 @@ export class EmailCodes {
         return { refusal: found.tries === MAX_TRIES ? TOO_MANY : WRONG };
       }
       await tx.run('DELETE FROM email_codes WHERE id = ?', [id]);
+      // Only for the right code. If this throws, the code is not used up.
+      await alongside(tx, found);
       return { row: found };
     });
     if (refusal) throw invalidField('code', refusal);

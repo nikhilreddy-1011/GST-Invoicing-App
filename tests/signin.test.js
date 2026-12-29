@@ -28,7 +28,7 @@ describe('Sign in with an emailed code', () => {
   it('makes no session until the right code, on every sign in', async () => {
     for (let round = 0; round < 2; round += 1) {
       const first = await app.send('POST', '/api/login', LOGIN);
-      assert.deepEqual([first.status, first.body.step, first.body.email], [202, 'code', OWNER.email]);
+      assert.deepEqual([first.status, first.body.step, first.body.email], [202, 'code', 'o***@example.com']);
       assert.equal(first.headers.get('set-cookie'), null);
       assert.equal(app.mails.at(-1).subject, 'Your Login Verification Code');
       assert.equal(await isSignedIn(), false);
@@ -82,18 +82,39 @@ describe('Sign in with an emailed code', () => {
     assert.equal((await verify(first.challenge, oldCode)).status, 400);
   });
 
+  it('slows a connection with many failures, without locking out others behind the same address', async () => {
+    // A different password each time: one password tried on many accounts is stopped much sooner.
+    const wrong = (login) => app.send('POST', '/api/login', { login, password: `wrong ${login}` });
+    for (let i = 0; i <= 100; i += 1) assert.equal((await wrong(`no${i}@example.com`)).status, 401);
+    const again = await wrong('no5@example.com');
+    assert.equal(again.status, 429);
+    assert.match(again.body.message, /from this connection/);
+    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 202);
+  });
+
+  it('gives a new session token at sign in and ends the one the browser had', async () => {
+    const before = await app.login(LOGIN);
+    const after = await app.login(LOGIN);
+    const token = (response) => response.headers.get('set-cookie').split(';')[0];
+    assert.notEqual(token(before), token(after));
+    assert.equal((await app.accounts.db.get('SELECT COUNT(*) AS n FROM sessions')).n, 1);
+  });
+
   it('never accepts 123456 as a fixed code', async () => {
     const { challenge } = await start();
     if (app.lastCode() !== '123456') assert.equal((await verify(challenge, '123456')).status, 400);
   });
 
   it('asks an unconfirmed account for an address and signs in only after its code', async () => {
-    await app.accounts.db.run('UPDATE users SET email = NULL, email_verified_at = NULL');
-    const first = await app.send('POST', '/api/login', LOGIN);
+    const { id } = await app.accounts.db.get('SELECT id FROM users');
+    const recoveryCode = await app.accounts.setNewRecoveryCode(id);
+    await app.accounts.db.run("UPDATE users SET username = 'old-owner', email = NULL, email_verified_at = NULL");
+    // Such an account is older than email addresses, so its username is all it has.
+    const first = await app.send('POST', '/api/login', { ...LOGIN, login: 'old-owner' });
     assert.equal(first.body.step, 'email');
     assert.equal(first.headers.get('set-cookie'), null);
     assert.equal((await verify(first.body.ticket, '123456')).status, 400);
-    const second = await app.send('POST', '/api/login/email', { ticket: first.body.ticket, email: OWNER.email });
+    const second = await app.send('POST', '/api/login/email', { ticket: first.body.ticket, email: OWNER.email, recoveryCode });
     assert.equal(second.headers.get('set-cookie'), null);
     assert.equal((await verify(second.body.challenge, app.lastCode())).status, 200);
     assert.equal((await app.send('GET', '/api/session')).body.emailVerified, true);
@@ -121,7 +142,13 @@ describe('The test code for this computer only', () => {
   });
 
   it('still emails a real code to create an account', async () => {
-    await app.send('POST', '/api/sign-up', { username: 'second', email: 'second@example.com', password: 'another long one' });
+    await app.send('POST', '/api/sign-up', {
+      fullName: 'Second',
+      email: 'second@example.com',
+      phone: '+919800000002',
+      password: 'another long one',
+      confirmPassword: 'another long one',
+    });
     assert.equal(app.mails.at(-1).to, 'second@example.com');
   });
 
@@ -144,15 +171,9 @@ describe('The test code for this computer only', () => {
     assert.equal(elsewhere.status, 400);
   });
 
-  it('is switched on only by NODE_ENV=development on a computer that is not hosting', () => {
-    assert.equal(loadConfig({ NODE_ENV: 'development' }).localTestCode, true);
-    for (const env of [
-      {},
-      { NODE_ENV: 'production' },
-      { NODE_ENV: 'development', VERCEL: '1' },
-      { NODE_ENV: 'development', RENDER: 'true', DATA_DIR: '/var/data/x' },
-      { NODE_ENV: 'development', TRUST_PROXY: 'true' },
-    ]) {
+  it('is never switched on by NODE_ENV=development alone', () => {
+    assert.equal(loadConfig({ NODE_ENV: 'development', LOCAL_TEST_MODE: 'true' }).localTestCode, true);
+    for (const env of [{}, { NODE_ENV: 'development' }, { NODE_ENV: 'production' }, { LOCAL_TEST_MODE: 'false', NODE_ENV: 'development' }]) {
       assert.equal(loadConfig(env).localTestCode, false, JSON.stringify(env));
     }
   });
@@ -272,7 +293,7 @@ describe('Pages on another host', () => {
 
   it('marks the session cookie Secure behind the proxy', async () => {
     const started = await app.send('POST', '/api/sign-up', OWNER);
-    const done = await app.send('POST', '/api/sign-up/confirm', { challenge: started.body.challenge, code: app.lastCode() }, { 'X-Forwarded-Proto': 'https' });
+    const done = await app.confirmSignUp(started.body.challenge, app.lastCode(), { 'X-Forwarded-Proto': 'https' });
     assert.match(done.headers.get('set-cookie'), /HttpOnly; Secure; SameSite=Strict/);
   });
 

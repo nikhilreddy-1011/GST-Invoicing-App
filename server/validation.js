@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isRealDate } from '../shared/dates.js';
 import { gstinProblem, isStateCode, UNITS } from '../shared/gst.js';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from '../shared/password.js';
+import { normalizePhone } from '../shared/phone.js';
 import { AppError, invalidField } from './errors.js';
 
 const MAX_PAISE = 10_00_00_000_00; // Rs 10 crore for a single price, discount or payment
@@ -84,19 +85,47 @@ const username = z
   .string({ error: 'Enter a username.' })
   .trim()
   .regex(/^[\p{L}\p{M}\d._-]{3,40}$/u, 'Use 3 to 40 letters, digits, dots, hyphens or underscores, without spaces.');
-const login = required('your username or email', 254);
+const login = required('your email address or phone number', 254);
+const fullName = required('your full name', 100);
+const phoneNumber = required('your phone number', 30).transform((text, context) => {
+  const stored = normalizePhone(text);
+  if (stored) return stored;
+  context.addIssue({ code: 'custom', message: 'Enter a 10-digit mobile number, or start with + and the country code.' });
+  return z.NEVER;
+});
+// Fast2SMS sends to Indian mobile numbers only.
+const smsPhone = phoneNumber.refine((phone) => phone.startsWith('+91'), 'SMS codes can only be sent to Indian mobile numbers (+91).');
 const challenge = z.string().max(100);
 const code = z
   .string({ error: 'Enter the code.' })
   .trim()
   .regex(/^\d{6}$/, 'The code has 6 digits.');
 
+const checkPassword = (value, context) => {
+  const problem = passwordProblem(value.password, value);
+  if (problem) context.addIssue({ code: 'custom', path: ['password'], message: problem });
+};
 export const signUpSchema = z
-  .object({ username, email: emailAddress, password: newPassword, loadSample: z.boolean().default(false) })
-  .superRefine((value, context) => {
-    const problem = passwordProblem(value.password, value);
-    if (problem) context.addIssue({ code: 'custom', path: ['password'], message: problem });
+  .object({
+    fullName,
+    email: emailAddress,
+    phone: smsPhone,
+    password: newPassword,
+    confirmPassword: z.string({ error: 'Enter the password again.' }).min(1, 'Enter the password again.').max(200),
+    loadSample: z.boolean().default(false),
+  })
+  .superRefine(checkPassword)
+  // `when` makes this run even while other fields are still wrong, so every problem is shown at once.
+  .refine((value) => value.password === value.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'The two passwords do not match.',
+    when: () => true,
   });
+/** The first account made from ADMIN_* settings. It adds its name and phone after signing in. */
+export const adminSchema = z
+  .object({ username, email: emailAddress, password: newPassword, loadSample: z.boolean().default(false) })
+  .superRefine(checkPassword);
+export const profileSchema = z.object({ fullName });
 export const codeSchema = z.object({ challenge, code });
 export const resendSchema = z.object({ challenge });
 
@@ -111,12 +140,15 @@ const token = z.string({ error: 'This link is not complete.' }).max(100);
 export const resetRequestSchema = z.object({ email: emailAddress });
 export const resetTokenSchema = z.object({ token });
 export const resetSchema = z.object({ token, newPassword });
-export const loginEmailSchema = z.object({ ticket: challenge, email: emailAddress });
+// Asked for only when an old account gets an address that it did not have.
+const optionalRecoveryCode = z.string().trim().max(60).default('');
+export const loginEmailSchema = z.object({ ticket: challenge, email: emailAddress, recoveryCode: optionalRecoveryCode });
 
 const currentPassword = z.string({ error: 'Enter your current password.' }).min(1, 'Enter your current password.').max(200);
 export const passwordSchema = z.object({ currentPassword, newPassword });
 export const confirmSchema = z.object({ currentPassword });
-export const emailSchema = z.object({ email: emailAddress, currentPassword: z.string().max(200).default('') });
+export const emailSchema = z.object({ email: emailAddress, currentPassword, recoveryCode: optionalRecoveryCode });
+export const phoneSchema = z.object({ phone: smsPhone, currentPassword });
 export const sendInvoiceSchema = z.object({ to: emailAddress, message: optional(1000) });
 
 /** Throws when a new password breaks a rule that also depends on whose password it is. */

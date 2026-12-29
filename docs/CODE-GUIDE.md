@@ -41,10 +41,15 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 
 ## What happens when someone signs up
 
-1. `POST /api/sign-up` checks the input and that the username and email are free. It hashes the password and keeps everything in `email_codes`, not in `users`.
+1. `POST /api/sign-up` checks the input and that the email and phone number are free. It hashes the password and keeps everything in `email_codes`, not in `users`.
 2. `EmailCodes` creates a random 6-digit code and `Mailer` sends it. Only a hash of the code is stored. The browser gets a random `challenge` that stands for this request.
-3. `POST /api/sign-up/confirm` compares the code. It works for 5 minutes and five tries. After 60 seconds a new one can be asked for.
-4. Only now is the account created. The check for a free email runs again, and `UNIQUE` in the database is the final guard.
+3. `POST /api/sign-up/confirm` compares the code. It works for 5 minutes and five tries. After 60 seconds a new one can be asked for. It creates no account: the sign-up moves to `phone_codes`, and `PhoneCodes` asks the SMS provider (`sms.js`) to send a code.
+4. `POST /api/sign-up/phone` lets the provider check the SMS code. The app stores neither the code nor a hash of it.
+5. Only now is the account created, in one transaction that also uses up the request. The checks for a free email and number run again, and `UNIQUE` in the database is the final guard.
+
+A number is proved when `phone_verified_at` is set and, outside mock mode, `phone_verified_by` is `fast2sms`. An unproved number is released to whoever proves it. `POST /api/phone` (password needed) and `/api/phone/verify` add or change a number; the old one stays until the new one is proved.
+
+Fast2SMS checks the latest code sent to a number, so `phone_codes` holds at most one waiting request per number.
 
 ## What happens when someone signs in
 
@@ -110,11 +115,13 @@ For local testing the code is fixed at `123456`, only if `NODE_ENV=development` 
 
 - Passwords are hashed with scrypt and a random salt. The cost is stored with the hash, and older hashes are renewed at the next sign-in. The database stores only a hash of each session token.
 - No route opens a book until the email of the account is confirmed.
+- SMS codes are made and checked by Fast2SMS. The key stays on the server. Mock mode is chosen only by `SMS_PROVIDER`, never because a key is missing, and every mock operation checks that the request is from this computer.
+- Behind a shared proxy address, a connection with over 100 failed sign-ins is slowed only for logins that already failed, so other people are not locked out.
 - Codes from email are random, stored as a hash, and stop working after 5 minutes, five wrong tries or one use. Password links work for 15 minutes, once.
 - On a hosted or production server without email settings nobody can sign up or sign in. Codes and links are never written to a log there.
 - The session cookie is `HttpOnly` and `SameSite=Strict`. Changes from another website are refused by checking `Origin`.
 - Five wrong passwords lock that login for 10 minutes. Other accounts are not affected.
-- An unknown username takes as long to refuse as a wrong password.
+- An unknown email or phone number takes as long to refuse as a wrong password.
 - Recovery codes have about 99 random bits and are stored as a hash. Each works once.
 - All SQL uses bound parameters.
 - CSV text that starts with `=`, `+`, `-` or `@` gets an apostrophe, so a spreadsheet does not run it as a formula.

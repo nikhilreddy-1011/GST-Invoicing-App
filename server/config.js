@@ -7,6 +7,15 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 export const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+/** Set by hosting services. None of them is a developer's own computer. */
+const HOSTING_VARIABLES = [
+  'VERCEL', 'VERCEL_ENV', 'RENDER', 'RENDER_SERVICE_ID', 'RAILWAY_ENVIRONMENT', 'RAILWAY_PROJECT_ID', 'RAILWAY_SERVICE_ID',
+  'FLY_APP_NAME', 'DYNO', 'K_SERVICE', 'WEBSITE_SITE_NAME', 'AWS_LAMBDA_FUNCTION_NAME', 'AWS_EXECUTION_ENV',
+  'KUBERNETES_SERVICE_HOST', 'NETLIFY', 'CODESPACES', 'GITPOD_WORKSPACE_ID', 'REPL_ID',
+];
+const TURSO_VARIABLES = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'TURSO_JOURNAL_URL', 'TURSO_JOURNAL_TOKEN'];
+
 /** Where people open the app, without a slash at the end. */
 function appUrl(env, port, hosted) {
   if (!env.APP_URL) {
@@ -53,7 +62,32 @@ export function loadConfig(env = process.env) {
   const dataDir = env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
   const proxyHops = Number(env.PROXY_HOPS || 1);
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
+  const smsDailyLimit = Number(env.SMS_DAILY_LIMIT || 100);
+  if (!Number.isInteger(smsDailyLimit) || smsDailyLimit < 1) throw new Error('SMS_DAILY_LIMIT must be a whole number of at least 1.');
   const smtpPort = Number(env.SMTP_PORT || 587);
+  const smsProvider = env.SMS_PROVIDER || null;
+  if (![null, 'mock', 'fast2sms'].includes(smsProvider)) throw new Error('SMS_PROVIDER must be fast2sms or mock.');
+  const address = appUrl(env, port, hosted);
+  // Test codes must never prove anything about a real account. They have to be asked for, and the
+  // app refuses to start if anything suggests that this is not a developer's own computer.
+  const localTest = env.LOCAL_TEST_MODE === 'true';
+  if (localTest) {
+    const found = [
+      env.NODE_ENV !== 'development' && 'NODE_ENV is not development',
+      hosted && 'TRUST_PROXY, VERCEL or RENDER is set',
+      HOSTING_VARIABLES.find((name) => env[name]) && `${HOSTING_VARIABLES.find((name) => env[name])} is set`,
+      cloud && 'DB_DRIVER is turso',
+      TURSO_VARIABLES.find((name) => env[name]) && `${TURSO_VARIABLES.find((name) => env[name])} is set`,
+      !LOCAL_HOSTS.includes(new URL(address).hostname) && 'APP_URL is not on this computer',
+      env.PROXY_SECRET && 'PROXY_SECRET is set',
+    ].filter(Boolean);
+    if (found.length) throw new Error(`LOCAL_TEST_MODE works only on your own computer with local data: ${found.join(', ')}. Remove LOCAL_TEST_MODE.`);
+  }
+  if (smsProvider === 'mock' && !localTest) {
+    throw new Error('SMS_PROVIDER=mock also needs LOCAL_TEST_MODE=true and NODE_ENV=development, on your own computer only. Use SMS_PROVIDER=fast2sms.');
+  }
+  const proxySecret = env.PROXY_SECRET || null;
+  if (proxySecret && proxySecret.length < 32) throw new Error('PROXY_SECRET must be at least 32 random characters.');
   return {
     port,
     dataDir,
@@ -74,10 +108,14 @@ export function loadConfig(env = process.env) {
     admin: admin ? { username: env.ADMIN_USERNAME, email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD } : null,
     loadSampleData: env.LOAD_SAMPLE_DATA === 'true',
     allowSignUp: env.ALLOW_SIGN_UP !== 'false',
+    smsDailyLimit,
     // The address in password links. It is never taken from a request, which anyone can forge.
-    appUrl: appUrl(env, port, hosted),
+    appUrl: address,
     // The fixed test code. isLocalRequest() must also agree for every request.
-    localTestCode: env.NODE_ENV === 'development' && !hosted,
+    localTestCode: localTest,
+    proxySecret,
+    // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
+    sms: { provider: smsProvider, apiKey: env.FAST2SMS_API_KEY || null, otpId: env.FAST2SMS_OTP_ID || null },
     mail: {
       resendApiKey: env.RESEND_API_KEY || null,
       domain: env.MAIL_DOMAIN || 'gstinvoice.learniq.study',

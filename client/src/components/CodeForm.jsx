@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CircleCheck, MailCheck, Terminal } from 'lucide-react';
+import { CircleCheck, MailCheck, Smartphone, Terminal } from 'lucide-react';
 import { api } from '../api.js';
 import { useAction } from '../hooks.js';
 import { FormError } from './forms.jsx';
@@ -25,16 +25,18 @@ function useCooldown(seconds) {
 }
 
 /**
- * Asks for the six digits from the email. `request` is the server's answer to the first step.
- * `onConfirm` gets the code.
+ * Asks for the six digits from the email, or with `sms` from the text message. `request` is the
+ * server's answer to the step before. `onConfirm` gets the code.
  */
-export function CodeForm({ request, email, onConfirm, submitLabel = 'Verify' }) {
+export function CodeForm({ request, email, sms = false, onConfirm, submitLabel = 'Verify' }) {
   const [code, setCode] = useState('');
   const [secondsLeft, restart] = useCooldown(request.resendAfterSeconds);
+  const [validFor, restartValidity] = useCooldown(request.expiresInSeconds);
   const confirm = useAction(() => onConfirm(code));
   const resend = useAction(async () => {
-    const next = await api.post('/codes/resend', { challenge: request.challenge });
+    const next = await api.post(sms ? '/sms/resend' : '/codes/resend', { challenge: request.challenge });
     restart(next.resendAfterSeconds);
+    restartValidity(next.expiresInSeconds);
     setCode('');
     confirm.reset();
     return true;
@@ -53,13 +55,25 @@ export function CodeForm({ request, email, onConfirm, submitLabel = 'Verify' }) 
       }}
     >
       <p className="code-sent" role="status">
-        {request.delivery === 'email' ? <MailCheck aria-hidden="true" /> : <Terminal aria-hidden="true" />}
+        {request.delivery === 'email' && <MailCheck aria-hidden="true" />}
+        {request.delivery === 'sms' && <Smartphone aria-hidden="true" />}
+        {(request.delivery === 'terminal' || development) && <Terminal aria-hidden="true" />}
         <span>
-          {request.delivery === 'email' && 'We sent a 6-digit verification code to '}
+          {request.delivery === 'sms' && (request.notice ? 'The SMS code goes to ' : 'We sent a 6-digit code by SMS to ')}
+          {request.delivery === 'email' && 'We sent a 6-digit verification code to your email address '}
           {request.delivery === 'terminal' && 'Email is not set up, so the code is in the terminal where the app runs. It is for '}
-          {development && 'No email is sent in development mode. Signing in as '}
-          <strong>{email}</strong>. It works for 5 minutes.
+          {development && !sms && 'No email is sent in development mode. Signing in as '}
+          {development && sms && 'No SMS is sent in test mode. Verifying '}
+          <strong>{sms ? request.phone : email}</strong>.
         </span>
+      </p>
+      {request.notice && !isResent && (
+        <p className="field-error otp-error" role="alert">
+          {request.notice}
+        </p>
+      )}
+      <p className="otp-note" role="timer" aria-live="off">
+        {validFor > 0 ? `The code is valid for ${Math.floor(validFor / 60)}:${String(validFor % 60).padStart(2, '0')}` : 'The code has expired. Ask for a new one.'}
       </p>
       <OtpInput
         value={code}
@@ -81,7 +95,8 @@ export function CodeForm({ request, email, onConfirm, submitLabel = 'Verify' }) 
       {isResent && !resend.error && (
         <p className="otp-success" role="status">
           <CircleCheck aria-hidden="true" />
-          {development ? 'The test code is ready again.' : 'A new code was sent. The old one no longer works.'}
+          {development && 'The test code is ready again.'}
+          {!development && (sms ? 'The SMS was sent again.' : 'A new code was sent. The old one no longer works.')}
         </p>
       )}
       <button type="submit" className="button primary wide" disabled={confirm.busy || code.length < 6}>

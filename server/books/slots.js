@@ -64,21 +64,34 @@ export class SlotPool {
     return free.id;
   }
 
-  /** Hold one database for a sign up that is waiting for its code. One per email address. */
-  reserve(email) {
+  /** Refuses early when every place is taken. Nothing is held. */
+  assertAvailable() {
     return this.db.transaction(async (tx) => {
-      await this.releaseExpired(tx);
-      const held = await tx.get('SELECT id FROM book_slots WHERE reserved_for = ?', [email]);
-      const id = held?.id ?? (await this.takeFree(tx));
-      const taken = await tx.run("UPDATE book_slots SET state = 'reserved', reserved_for = ?, reserved_until = ? WHERE id = ? AND state = ?", [
-        email,
-        this.now() + RESERVATION_MS,
-        id,
-        held ? 'reserved' : 'free',
-      ]);
-      if (taken.changes !== 1) throw poolFull();
-      return id;
+      await this.takeFree(tx);
     });
+  }
+
+  /**
+   * Hold one database for a sign up whose email address is proved. One per email address.
+   * `until` is when the sign up can no longer be finished.
+   */
+  reserve(email, until) {
+    return this.db.transaction((tx) => this.reserveIn(tx, email, until));
+  }
+
+  /** As `reserve`, as part of a transaction that the caller has open. */
+  async reserveIn(tx, email, until = this.now() + RESERVATION_MS) {
+    await this.releaseExpired(tx);
+    const held = await tx.get('SELECT id FROM book_slots WHERE reserved_for = ?', [email]);
+    const id = held?.id ?? (await this.takeFree(tx));
+    const taken = await tx.run("UPDATE book_slots SET state = 'reserved', reserved_for = ?, reserved_until = ? WHERE id = ? AND state = ?", [
+      email,
+      until,
+      id,
+      held ? 'reserved' : 'free',
+    ]);
+    if (taken.changes !== 1) throw poolFull();
+    return id;
   }
 
   async release(email) {

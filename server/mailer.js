@@ -63,6 +63,15 @@ export class Mailer {
     return this.deliver(email, codeEmail(purpose, code), purpose, `Email is not set up. The code for ${email} is ${code}`);
   }
 
+  /** For a sign up with an address that already has an account. The screen does not say so. */
+  sendAccountExists(email) {
+    const subject = 'You already have a GST Invoicing account';
+    const text =
+      'Someone tried to create an account with this email address. It already has one, so nothing was changed.\n\n' +
+      'If this was you, choose "Sign in", or "Forgot password?" if you need a new password. If not, you can ignore this email.';
+    return this.deliver(email, { subject, text }, 'sign-up', `Email is not set up. ${email} already has an account, so no code was made.`);
+  }
+
   sendResetLink(email, link) {
     return this.deliver(email, resetEmail(link), 'security', `Email is not set up. The password link for ${email} is ${link}`);
   }

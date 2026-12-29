@@ -10,7 +10,7 @@ import { useToast } from '../components/Toast.jsx';
 import { Loaded, PageHeader } from '../components/display.jsx';
 import { FormActions, FormError, NewPasswordField, PasswordField, SelectField, TextField } from '../components/forms.jsx';
 import { RecoveryCode } from './Access.jsx';
-import { ActivityLog, DeleteAccount, Devices, EmailForm } from './Account.jsx';
+import { ActivityLog, DeleteAccount, Devices, EmailForm, ProfileForm } from './Account.jsx';
 import { dateTime } from '../components/display.jsx';
 import { gstinProblem, stateLabel } from '../../../shared/gst.js';
 
@@ -59,6 +59,7 @@ export function SettingsPage() {
           {tab === 'backup' && <BackupSection />}
           {tab === 'login' && (
             <>
+              <ProfileForm />
               <EmailForm />
               <PasswordForm />
               <RecoveryCodeForm />

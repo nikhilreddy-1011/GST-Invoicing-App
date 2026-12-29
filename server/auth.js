@@ -13,6 +13,9 @@ export async function startSession(db, userId, req, res, { remember = false } = 
   const token = randomBytes(32).toString('base64url');
   const lifetime = remember ? REMEMBERED_MS : NORMAL_MS;
   await db.run('DELETE FROM sessions WHERE expires_at < ?', [Date.now()]);
+  // Whatever session this browser came with ends here, so that it can never carry over.
+  const previous = readToken(req);
+  if (previous) await db.run('DELETE FROM sessions WHERE token_hash = ?', [hashToken(previous)]);
   await db.run(
     `INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at, user_agent)
      VALUES (@hash, @userId, @expiresAt, @now, @now, @userAgent)`,

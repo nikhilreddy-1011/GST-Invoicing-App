@@ -33,25 +33,29 @@ You need about 5 minutes and an internet connection for the first start.
 
 ### First start
 
-Choose **Sign up**. Enter a username, your email and a password of at least 10 characters. Then pick one:
+Choose **Sign up**. Enter your full name, email address, phone number and a password of at least 10 characters, and the password again. Then pick one:
 
 - **A sample business**, to try the app with several months of invoices.
 - **An empty book**, for your own business.
 
-To change your mind later, sign up again with another username. Each account has its own private book: nobody sees the invoices of another account.
+Sign up first confirms your email with a code, then your phone number with a code by SMS. Set up [both codes](#phone-codes-by-sms) before the first sign up.
 
-The app asks for a 6-digit code to confirm your email, and again **at every sign in**. A code works for 5 minutes and only once. Until you [set up email](#send-real-email), the app cannot send it. Outside production, the code appears where the app runs:
+To change your mind later, sign up again with another email address and phone number. Each account has its own private book: nobody sees the invoices of another account.
+
+You sign in with your email address **or** phone number and your password. Only a phone number proved by SMS works for sign in. New numbers must be Indian mobile numbers, stored as `+91…`. The app asks for a 6-digit code to confirm your email, and again **at every sign in**. A code works for 5 minutes and only once. Until you [set up email](#send-real-email), the app cannot send it. Outside production, the code appears where the app runs:
 
 - Without Docker: look in the terminal window for `The code for`.
 - With Docker: the image runs in production mode, which never prints codes. Set up email first.
 
 ### Testing on your own computer
 
-Put `NODE_ENV=development` in `.env` and start the app again. Signing in at `http://localhost:3000` then needs no email: the code is `123456`. Creating an account still uses a real code.
+Put `NODE_ENV=development` and `LOCAL_TEST_MODE=true` in `.env` and start the app again. Signing in at `http://localhost:3000` then needs no email: the code is `123456`. Creating an account still uses a real email code, which appears in the terminal if email is not set up. `NODE_ENV=development` alone switches nothing on.
 
-The test code works only when all of these are true: `NODE_ENV=development`, the request comes straight from this computer to a `localhost` address, and the app is not set up as hosted (`TRUST_PROXY`, `VERCEL` or `RENDER`). Never set `NODE_ENV=development` on a server.
+For the phone step without sending SMS, also put `SMS_PROVIDER=mock` in `.env`. The SMS code is then always `123456`, for sign up and for adding or changing a number. To keep test accounts apart from real data, also set `DATA_DIR=data-dev`. A number proved this way counts for nothing once the app uses Fast2SMS.
 
-The account is created when you enter the code. The app then shows a **recovery code**. Save it. It lets you choose a new password if you cannot open your email.
+The app refuses to start with `LOCAL_TEST_MODE=true` if `NODE_ENV` is not `development`, if it sees a hosting service (Render, Vercel, Railway and others), a proxy, Turso settings or an `APP_URL` that is not on this computer. Each test code is also refused unless the request comes straight from this computer. Never set these lines on a server.
+
+The account is created when you enter the SMS code. The app then shows a **recovery code**. Save it. It lets you choose a new password if you cannot open your email.
 
 ## Use
 
@@ -101,7 +105,12 @@ All settings are optional. Copy `.env.example` to `.env`, change it, and start t
 | `RESEND_API_KEY` | not set | Send all email with [Resend](https://resend.com/). Keep it secret |
 | `MAIL_DOMAIN` | `gstinvoice.learniq.study` | Resend only: senders are `auth@`, `login@`, `security@` and `billing@` this domain |
 | `APP_URL` | `http://localhost:3000` | Start of the password reset link. Needed on a server, with `https://` |
-| `NODE_ENV` | not set | `development` allows the test code on your own computer. `production` never prints codes |
+| `NODE_ENV` | not set | `production` never prints codes |
+| `LOCAL_TEST_MODE` | not set | `true`, together with `NODE_ENV=development`, allows the test code on your own computer only |
+| `SMS_DAILY_LIMIT` | `100` | The most SMS codes sent in one day, to limit the cost |
+| `PROXY_SECRET` | not set | For a front end that passes requests on. See [docs/DEPLOY.md](docs/DEPLOY.md#rate-limits-behind-vercel-and-render) |
+| `SMS_PROVIDER` | not set | `fast2sms` sends real SMS codes. `mock` is for your own computer only. Not set: no sign up and no phone changes |
+| `FAST2SMS_API_KEY`, `FAST2SMS_OTP_ID` | not set | Fast2SMS key and Smart OTP template ID. Keep them secret |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | not set, port `587` | The mail server that sends codes and invoices |
 | `MAIL_FROM` | not set | The sender, for example `GST Invoicing <billing@example.com>`. Needed with `SMTP_HOST` |
 | `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | not set | Create the first account at first start instead of with **Sign up**. This email counts as confirmed |
@@ -132,19 +141,43 @@ MAIL_FROM=GST Invoicing <billing@example.com>
 
 Keep these lines in `.env` only. Never put the file on GitHub.
 
+### Phone codes by SMS
+
+The app uses [Fast2SMS Smart OTP](https://www.fast2sms.com/), which creates and checks each code. Check the current prices and rules there first: every send costs money, and an SMS template may need DLT registration, which has its own fee.
+
+1. Create a Fast2SMS account and add credit.
+2. Get a template approved: an SMS template on DLT, or a WhatsApp authentication template, whichever Fast2SMS offers your account.
+3. In the dashboard open **Smart OTP**, then **OTP Template List**, then **Add OTP Template**. Copy the OTP ID.
+4. Create an API key with API access switched on.
+5. Put these lines in `.env`, or in the settings of your host:
+
+```
+SMS_PROVIDER=fast2sms
+FAST2SMS_API_KEY=your_key
+FAST2SMS_OTP_ID=your_otp_id
+```
+
+Start the app again and add your own number under **Account** to see that a message arrives.
+
+A code works for 5 minutes. It can be sent again after 60 seconds, at most twice. One number gets at most 5 messages an hour, one account or sign up can ask for 5 and one connection for 10. The app sends at most `SMS_DAILY_LIMIT` messages a day.
+
 ### Use it from other computers
 
 The app listens only on your own computer. To share it, put it behind a proxy that adds HTTPS and set `TRUST_PROXY=true`. Do not open it to a network over plain HTTP, because passwords would travel unprotected.
 
 ### Host it
 
-Any service that runs a Dockerfile works. Set `TRUST_PROXY=true`, `NODE_ENV=production`, `APP_URL` and the email settings. Without them nobody can sign up or sign in there, because the app does not show codes on a hosted server. Some free services block SMTP; Resend is not affected, because it sends over HTTPS. Serverless services such as Vercel are not suitable: they do not keep the database files. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`. Without one, the service deletes all invoices at each restart; that is acceptable only for a demo with `LOAD_SAMPLE_DATA=true`.
+Any service that runs a Dockerfile works. Set `TRUST_PROXY=true`, `NODE_ENV=production`, `APP_URL`, the email settings and the SMS settings. Without them nobody can sign up or sign in there, because the app does not show codes on a hosted server. Some free services block SMTP; Resend is not affected, because it sends over HTTPS. Serverless services such as Vercel are not suitable: they do not keep the database files. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`. Without one, the service deletes all invoices at each restart; that is acceptable only for a demo with `LOAD_SAMPLE_DATA=true`.
 
 To put the pages on Vercel and the server on Render, follow [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Update
 
 Download a backup first. Then put the new release in place of the old files and run the install command again. Docker keeps the data in a volume. Without Docker, keep the `data` folder and stop the app before you update.
+
+Sign in no longer takes a username. Accounts made earlier sign in with their email address, and are asked for a name once. Their saved phone numbers show as **Unverified** and cannot be used to sign in until proved under **Account**. The login database is upgraded to version 7, and an older app refuses to open it.
+
+An older account with no email address on file needs its **recovery code** to add one. Without that code, the person who runs the app checks who is asking and then runs `npm run set-email -- USERNAME_OR_PHONE EMAIL` where the data is.
 
 From 1.2.0: every sign in now needs an emailed code, so set up email before you update a server.
 
@@ -162,10 +195,11 @@ From 1.0.0: your login and invoices are moved to an account with the same userna
 | `npm run setup` fails | Check that `node -v` shows 22.9 or newer and that the internet connection works, then run it again. Use this command and not `npm install`, which can try to compile the database library |
 | "Too many wrong attempts" | After five wrong passwords the login is locked for 10 minutes. The message disappears by itself. **Forgot password?** works during the lock |
 | The code does not arrive | Look in the spam folder. If email is not set up, the code is in the terminal or in `docker compose logs app`. A code works for 5 minutes |
+| "This server cannot send SMS codes yet" | Set up [phone codes](#phone-codes-by-sms) |
 | "This server cannot send email yet" | Fill in the [email settings](#send-real-email) |
 | "Your books are locked until …" | Unlock the month under **GST summary**, or use a later date |
 | Forgotten password | Choose **Forgot password?**, then a link by email (works 15 minutes, once) or your recovery code. Then sign in as usual |
-| Forgotten password, no email and no recovery code | On the computer that runs the app: `npm run reset-password -- USERNAME`, or with Docker `docker compose exec app node scripts/reset-password.js USERNAME`. It prints a temporary password |
+| Forgotten password, no email and no recovery code | On the computer that runs the app: `npm run reset-password -- EMAIL_OR_PHONE`, or with Docker `docker compose exec app node scripts/reset-password.js USERNAME`. It prints a temporary password |
 | "Something went wrong on the server" | Find the reference from the message in the log: `docker compose logs app`, or the terminal where the app runs |
 | Restored the wrong backup | The data from before each restore is in the `before-restore` folder inside `data/books/` and the number of your account. The last five copies are kept |
 

@@ -16,8 +16,16 @@ import { runPoolCheck } from '../scripts/turso-pool-checks.js';
 import { BUSINESS, startApp } from './helpers.js';
 import { database, fakeCloud, TOKEN_KEY } from './pool-helpers.js';
 
-const person = (name) => ({ username: name, email: `${name}@example.com`, password: 'correct horse battery' });
-const login = (name) => ({ login: name, password: 'correct horse battery' });
+const phoneOf = (name) => `+9198${String([...name].reduce((sum, letter) => sum * 31 + letter.charCodeAt(0), 7) % 1e8).padStart(8, '0')}`;
+const person = (name) => ({
+  fullName: name,
+  username: name,
+  email: `${name}@example.com`,
+  phone: phoneOf(name),
+  password: 'correct horse battery',
+  confirmPassword: 'correct horse battery',
+});
+const login = (name) => ({ login: `${name}@example.com`, password: 'correct horse battery' });
 const customer = { name: 'Only Mine Ltd', stateCode: '27', address: 'Pune' };
 
 let cloud;
@@ -40,7 +48,7 @@ const signIn = async (name) => {
   assert.equal((await app.login(login(name))).status, 200);
 };
 const deleteAccount = () => app.send('DELETE', '/api/account', { currentPassword: 'correct horse battery' });
-const userId = async (name) => (await app.accounts.db.get('SELECT id FROM users WHERE username = ?', [name]))?.id;
+const userId = async (name) => (await app.accounts.db.get('SELECT id FROM users WHERE email = ?', [`${name}@example.com`]))?.id;
 const slots = () => app.accounts.db.all('SELECT name, state, role, user_id FROM book_slots ORDER BY id');
 const states = async () => (await slots()).map((slot) => slot.state);
 const contents = (n) => cloud.look(book(n), userObjects);
@@ -99,7 +107,9 @@ describe('giving out databases', () => {
     await start(1);
     let now = Date.now();
     app.clock.now = () => now;
-    assert.equal((await app.send('POST', '/api/sign-up', person('asha'))).status, 202);
+    const started = await app.send('POST', '/api/sign-up', person('asha'));
+    assert.deepEqual(await states(), ['free'], 'nothing is held for an unproved address');
+    assert.equal((await app.send('POST', '/api/sign-up/confirm', { challenge: started.body.challenge, code: app.lastCode() })).status, 202);
     assert.deepEqual(await states(), ['reserved']);
     assert.equal((await app.send('POST', '/api/sign-up', person('bela'))).status, 503);
     now += RESERVATION_MS + 1;
@@ -109,16 +119,16 @@ describe('giving out databases', () => {
 
   test('a code that cannot be sent releases the database', async () => {
     await start(1);
-    const send = app.accounts.pool.release.bind(app.accounts.pool);
+    const release = app.accounts.pool.release.bind(app.accounts.pool);
     let released = 0;
     app.accounts.pool.release = (email) => {
       released += 1;
-      return send(email);
+      return release(email);
     };
-    app.mails.push = () => {
-      throw new Error('mail server is down');
-    };
-    assert.notEqual((await app.send('POST', '/api/sign-up', person('asha'))).status, 202);
+    const started = await app.send('POST', '/api/sign-up', person('asha'));
+    app.fast2sms.failure = (_action, answer) => answer(false, 'Insufficient balance');
+    const confirmed = await app.send('POST', '/api/sign-up/confirm', { challenge: started.body.challenge, code: app.lastCode() });
+    assert.ok(confirmed.body.notice);
     assert.equal(released, 1);
     assert.deepEqual(await states(), ['free']);
   });

@@ -86,9 +86,9 @@ export function App() {
     <Loaded state={session}>
       {(user) => (
         <AnimatePresence mode="wait">
-          {user.username && user.emailVerified ? (
+          {user.username && user.emailVerified && user.profileComplete ? (
             <motion.div key={`app-${user.username}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
-              <Shell username={user.username} onSignOut={reload} />
+              <Shell name={user.fullName} onSignOut={reload} />
             </motion.div>
           ) : (
             <motion.div key="access" {...SCREEN}>
@@ -108,7 +108,7 @@ export function App() {
   );
 }
 
-function Shell({ username, onSignOut }) {
+function Shell({ name, onSignOut }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const location = useLocation();
@@ -175,9 +175,9 @@ function Shell({ username, onSignOut }) {
           </nav>
           <div className="sidebar-user">
             <span className="avatar" aria-hidden="true">
-              {username.slice(0, 1).toUpperCase()}
+              {name.slice(0, 1).toUpperCase()}
             </span>
-            <span className="user-name">{username}</span>
+            <span className="user-name">{name}</span>
             <button type="button" className="icon-button" aria-label="Sign out" title="Sign out" onClick={signOut}>
               <LogOut />
             </button>

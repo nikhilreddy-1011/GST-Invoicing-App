@@ -8,6 +8,8 @@ import { SqliteDatabase } from './db/sqlite.js';
 import { AppError, invalidField } from './errors.js';
 import { silentLogger } from './logger.js';
 import { migrate, readSql } from './migrate.js';
+import { passwordProblem } from '../shared/password.js';
+import { normalizePhone } from '../shared/phone.js';
 import { Journal } from './recovery/journal.js';
 import { hashPassword, isOldHash, passwordMatches } from './passwords.js';
 import { BOOK_FILE, Store } from './store.js';
@@ -17,7 +19,9 @@ const VERSION_2 = readSql('./migrations/accounts-2.sql');
 const VERSION_3 = readSql('./migrations/accounts-3.sql');
 const VERSION_4 = readSql('./migrations/accounts-4.sql');
 const VERSION_5 = readSql('./migrations/accounts-5.sql');
-const NEWEST = 5;
+const VERSION_6 = readSql('./migrations/accounts-6.sql');
+const VERSION_7 = readSql('./migrations/accounts-7.sql');
+const NEWEST = 7;
 const STEPS = {
   0: async (db) => {
     await db.exec(SCHEMA);
@@ -39,12 +43,20 @@ const STEPS = {
     await db.exec(VERSION_5);
     return 5;
   },
+  5: async (db) => {
+    await db.exec(VERSION_6);
+    return 6;
+  },
+  6: async (db) => {
+    await db.exec(VERSION_7);
+    return 7;
+  },
 };
 
 const MAX_WRONG_PASSWORDS = 5;
 const LOCK_MS = 10 * 60 * 1000;
 
-// Checked when the username is unknown, so that answer takes as long as a wrong password.
+// Checked when the account is unknown, so that answer takes as long as a wrong password.
 const UNKNOWN_USER_HASH = await hashPassword(randomBytes(16).toString('hex'));
 
 // Without 0, O, 1, I and L, which are easy to confuse on paper.
@@ -161,6 +173,8 @@ export class Accounts {
     this.books = new Map();
     // Accounts being deleted, or deleted since the app started. A new account never takes one of these ids.
     this.removed = new Set();
+    // True only with SMS_PROVIDER=mock, on a developer's computer.
+    this.trustMockPhones = false;
     this.limiter = new AttemptLimiter(this.db, { max: MAX_WRONG_PASSWORDS, lockMs: LOCK_MS, now });
   }
 
@@ -263,6 +277,11 @@ export class Accounts {
     await this.db.close();
   }
 
+  /** SQL that is true for a phone number whose owner was proved. */
+  get phoneProved() {
+    return this.trustMockPhones ? 'phone_verified_at IS NOT NULL' : "(phone_verified_at IS NOT NULL AND phone_verified_by = 'fast2sms')";
+  }
+
   async any() {
     return Boolean(await this.db.get('SELECT 1 FROM users LIMIT 1'));
   }
@@ -270,24 +289,80 @@ export class Accounts {
   async user(id) {
     if (id === null || id === undefined) return null;
     const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
-    const row = await this.db.get(`SELECT id, username, email, email_verified_at FROM users WHERE id = ? AND ${NOT_DELETED}${open}`, [id]);
-    return row ? { id: row.id, username: row.username, email: row.email ?? '', emailVerified: Boolean(row.email_verified_at) } : null;
+    const row = await this.db.get(
+      `SELECT id, username, full_name, phone, ${this.phoneProved} AS phone_proved, email, email_verified_at FROM users WHERE id = ? AND ${NOT_DELETED}${open}`,
+      [id],
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      username: row.username,
+      fullName: row.full_name ?? '',
+      phone: row.phone ?? '',
+      phoneVerified: Boolean(row.phone && row.phone_proved),
+      email: row.email ?? '',
+      emailVerified: Boolean(row.email_verified_at),
+    };
   }
 
-  /** A username cannot contain @, so a login can never match two accounts. */
+  /**
+   * For the tools of the person who runs the app: an email address, a phone number or the stored
+   * username. A username cannot contain @ or start with +, so this never matches two accounts.
+   */
   find(login) {
     const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
-    return this.db.get(`SELECT * FROM users WHERE (username = @login OR email = @login) AND ${NOT_DELETED}${open}`, { login });
+    const phone = normalizePhone(login);
+    return this.db.get(
+      `SELECT * FROM users WHERE (email = @login OR phone = @phone OR username = @login) AND ${NOT_DELETED}${open}
+       ORDER BY (email IS @login OR phone IS @phone) DESC LIMIT 1`,
+      { login, phone },
+    );
+  }
+
+  /**
+   * What a person may sign in with: the email address or a verified phone number. An account so old
+   * that it has no address at all is the one exception, or it could never be opened again.
+   */
+  findForLogin(login) {
+    const open = this.remote ? ` AND ${NOT_BEING_DELETED}` : '';
+    const phone = normalizePhone(login);
+    return this.db.get(
+      `SELECT * FROM users WHERE (email = @login OR (phone = @phone AND ${this.phoneProved}) OR (email IS NULL AND username = @login)) AND ${NOT_DELETED}${open}`,
+      { login, phone },
+    );
   }
 
   /** An address that was typed in but never confirmed does not keep its real owner out. */
-  async checkIsFree({ username, email }, ownId = 0, db = this.db) {
+  async checkIsFree({ username, email, phone }, ownId = 0, db = this.db) {
     if (username && (await db.get('SELECT 1 FROM users WHERE username = ? AND id <> ?', [username, ownId]))) {
       throw invalidField('username', 'This username is taken. Choose another one or sign in.');
     }
-    if (await db.get('SELECT 1 FROM users WHERE email = ? AND email_verified_at IS NOT NULL AND id <> ?', [email, ownId])) {
+    if (email && (await db.get('SELECT 1 FROM users WHERE email = ? AND email_verified_at IS NOT NULL AND id <> ?', [email, ownId]))) {
       throw invalidField('email', 'This email already has an account. Sign in instead.');
     }
+    // A number that was only typed in does not keep its real owner out.
+    if (phone && (await db.get(`SELECT 1 FROM users WHERE phone = ? AND ${this.phoneProved} AND id <> ?`, [phone, ownId]))) {
+      throw invalidField('phone', 'This phone number already has an account. Sign in instead.');
+    }
+  }
+
+  async setName(userId, fullName) {
+    await this.db.run('UPDATE users SET full_name = ? WHERE id = ?', [fullName, userId]);
+  }
+
+  /** Take a number away from accounts that never proved it, now that its owner has. */
+  async releaseUnproved(phone, db) {
+    await db.run(`UPDATE users SET phone = NULL, phone_verified_at = NULL, phone_verified_by = NULL WHERE phone = ? AND NOT COALESCE(${this.phoneProved}, 0)`, [phone]);
+  }
+
+  /** Store a number that was just proved by SMS. The old number stays until this succeeds. */
+  async verifyPhone(userId, phone, provider, claim) {
+    await this.db.transaction(async (tx) => {
+      await claim(tx);
+      await this.checkIsFree({ phone }, userId, tx);
+      await tx.run('UPDATE users SET phone = NULL, phone_verified_at = NULL, phone_verified_by = NULL WHERE phone = ? AND id <> ?', [phone, userId]);
+      await tx.run("UPDATE users SET phone = ?, phone_verified_at = datetime('now'), phone_verified_by = ? WHERE id = ?", [phone, provider, userId]);
+    });
   }
 
   async releaseUnconfirmed(email, db = this.db) {
@@ -295,15 +370,17 @@ export class Accounts {
   }
 
   /** Create an account whose email address is already confirmed. */
-  create({ username, email, passwordHash }) {
+  create({ username = `user-${randomBytes(12).toString('hex')}`, fullName = null, phone = null, phoneVerifiedBy = null, claim, email, passwordHash }) {
     const recoveryCode = newRecoveryCode();
     return this.db.transaction(async (tx) => {
-      await this.checkIsFree({ username, email }, 0, tx);
+      await claim?.(tx);
+      await this.checkIsFree({ username, email, phone }, 0, tx);
+      if (phone) await this.releaseUnproved(phone, tx);
       await this.releaseUnconfirmed(email, tx);
       const { lastInsertRowid } = await tx.run(
-        `INSERT INTO users (id, username, email, email_verified_at, password_hash, recovery_hash)
-         VALUES ((SELECT MAX(COALESCE(MAX(id), 0), ?) + 1 FROM users), ?, ?, datetime('now'), ?, ?)`,
-        [Math.max(0, ...this.removed), username, email, passwordHash, hashRecoveryCode(recoveryCode)],
+        `INSERT INTO users (id, username, full_name, phone, phone_verified_at, phone_verified_by, email, email_verified_at, password_hash, recovery_hash)
+         VALUES ((SELECT MAX(COALESCE(MAX(id), 0), ?) + 1 FROM users), ?, ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END, ?, ?, datetime('now'), ?, ?)`,
+        [Math.max(0, ...this.removed), username, fullName, phone, phoneVerifiedBy, phoneVerifiedBy, email, passwordHash, hashRecoveryCode(recoveryCode)],
       );
       // Takes the database that was held for this address. With none left, no account is made.
       await this.pool?.assign(tx, lastInsertRowid, email);
@@ -322,12 +399,12 @@ export class Accounts {
 
   /**
    * Run one check that can fail, such as a password. The fifth failure in a row locks
-   * this login for 10 minutes. Username and email of one account share the same count.
+   * this login for 10 minutes. Email and phone of one account share the same count.
    * Passwords and recovery codes (`kind`) are counted apart, so that someone who is locked
    * out after guessing a forgotten password can still use the recovery code.
    */
   async limited(kind, login, user, wrongMessage, check) {
-    const key = `${kind}:${user ? user.id : `unknown:${login.toLowerCase()}`}`;
+    const key = `${kind}:${user ? user.id : `unknown:${normalizePhone(login) ?? login.toLowerCase()}`}`;
     const reason = 'Too many wrong attempts.';
     const { left, until } = await this.limiter.reserve(key, reason);
     if (await check()) {
@@ -339,12 +416,12 @@ export class Accounts {
   }
 
   async checkLogin({ login, password }) {
-    const user = await this.find(login);
-    await this.limited('password', login, user, 'The username or password is not correct.', async () => {
+    const user = await this.findForLogin(login);
+    await this.limited('password', login, user, 'The email, phone number or password is not correct.', async () => {
       const matches = await passwordMatches(password, user?.password_hash ?? UNKNOWN_USER_HASH);
       return Boolean(user) && matches;
     });
-    if (await this.journal?.isDeleted(user.uid)) throw new AppError(401, 'The username or password is not correct.');
+    if (await this.journal?.isDeleted(user.uid)) throw new AppError(401, 'The email, phone number or password is not correct.');
     if (isOldHash(user.password_hash)) {
       // Only replaces the hash that was checked, never a password that was changed meanwhile.
       await this.db.run('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?', [await hashPassword(password), user.id, user.password_hash]);
@@ -365,6 +442,7 @@ export class Accounts {
     await tx.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
     // A sign in that was started with the old password, and any reset link, end here too.
     await tx.run('DELETE FROM email_codes WHERE user_id = ?', [userId]);
+    await tx.run('DELETE FROM phone_codes WHERE user_id = ?', [userId]);
     await tx.run('DELETE FROM password_resets WHERE user_id = ?', [userId]);
   }
 
@@ -376,14 +454,17 @@ export class Accounts {
 
   /** Choose a new password with the recovery code. Each code works once. */
   async recover({ login, recoveryCode, newPassword }) {
-    const user = await this.find(login);
+    const user = await this.findForLogin(login);
     await this.limited(
       'recovery',
       login,
       user,
-      'The username or recovery code is not correct.',
+      'The email, phone number or recovery code is not correct.',
       async () => Boolean(user?.recovery_hash) && user.recovery_hash === hashRecoveryCode(recoveryCode),
     );
+    // Checked against the account itself, now that the code showed whose it is. The code is kept.
+    const problem = passwordProblem(newPassword, { email: user.email ?? '', phone: user.phone ?? '' });
+    if (problem) throw invalidField('newPassword', problem);
     const passwordHash = await hashPassword(newPassword);
     const nextCode = newRecoveryCode();
     await this.db.transaction(async (tx) => {
@@ -393,7 +474,7 @@ export class Accounts {
         user.id,
         user.recovery_hash,
       ]);
-      if (used.changes !== 1) throw new AppError(401, 'The username or recovery code is not correct.');
+      if (used.changes !== 1) throw new AppError(401, 'The email, phone number or recovery code is not correct.');
       await this.savePassword(tx, user.id, passwordHash);
     });
     await this.limiter.clear(`password:${user.id}`);
@@ -401,9 +482,61 @@ export class Accounts {
     return { userId: user.id, recoveryCode: nextCode };
   }
 
+  /**
+   * The password of someone who is signed in, asked again before a sensitive change. All such
+   * changes share one count, and the fifth wrong password locks them for 10 minutes.
+   */
   async confirmPassword(userId, password) {
+    const key = `current-password:${userId}`;
+    await this.limiter.reserve(key, 'Too many wrong passwords.');
     const { password_hash: stored } = await this.db.get('SELECT password_hash FROM users WHERE id = ?', [userId]);
     if (!(await passwordMatches(password, stored))) throw invalidField('currentPassword', 'The current password is not correct.');
+    await this.limiter.clear(key);
+  }
+
+  async hasEmail(email) {
+    return Boolean(await this.db.get('SELECT 1 FROM users WHERE email = ? AND email_verified_at IS NOT NULL', [email]));
+  }
+
+  /**
+   * For an account that never proved an email address. The address already on file may be
+   * confirmed. Any other one also needs the recovery code that the account already has.
+   */
+  async proveNewAddress(userId, email, recoveryCode) {
+    const user = await this.db.get('SELECT id, email, recovery_hash FROM users WHERE id = ?', [userId]);
+    if (user.email && user.email.toLowerCase() === email.toLowerCase()) return;
+    if (!recoveryCode) {
+      throw invalidField('recoveryCode', 'Enter your recovery code to use this address. Without it, ask the person who runs this app.');
+    }
+    try {
+      await this.limited(
+        'recovery',
+        String(userId),
+        user,
+        'The recovery code is not correct.',
+        async () => Boolean(user.recovery_hash) && user.recovery_hash === hashRecoveryCode(recoveryCode),
+      );
+    } catch (error) {
+      // 401 means "signed out" to the screens, and this person may be signed in.
+      if (error.status === 401) throw invalidField('recoveryCode', error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * For the person who runs the app, after checking who is asking: put an address on an account
+   * that has none proved. It still has to be confirmed by a code at the next sign in.
+   */
+  async setUnconfirmedEmail(userId, email) {
+    await this.db.transaction(async (tx) => {
+      const user = await tx.get('SELECT email_verified_at FROM users WHERE id = ?', [userId]);
+      if (user.email_verified_at) throw new AppError(409, 'This account already has a confirmed email address.');
+      await this.checkIsFree({ email }, userId, tx);
+      await this.releaseUnconfirmed(email, tx);
+      await tx.run('UPDATE users SET email = ? WHERE id = ?', [email, userId]);
+      await tx.run('DELETE FROM email_codes WHERE user_id = ?', [userId]);
+      await tx.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
+    });
   }
 
   async changePassword(userId, { currentPassword, newPassword }) {

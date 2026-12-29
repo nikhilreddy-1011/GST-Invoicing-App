@@ -6,10 +6,18 @@ import { silentLogger } from '../server/logger.js';
 import { Mailer } from '../server/mailer.js';
 import { Accounts } from '../server/accounts.js';
 import { Store } from '../server/store.js';
+import { createSms } from '../server/sms.js';
+import { fakeFast2Sms } from './fakeFast2Sms.js';
 
 export const TODAY = '2026-12-25';
-export const OWNER = { username: 'owner', email: 'owner@example.com', password: 'correct horse battery' };
-export const LOGIN = { login: OWNER.username, password: OWNER.password };
+export const OWNER = {
+  fullName: 'Test Owner',
+  email: 'owner@example.com',
+  phone: '+919876543210',
+  password: 'correct horse battery',
+  confirmPassword: 'correct horse battery',
+};
+export const LOGIN = { login: OWNER.email, password: OWNER.password };
 
 export const BUSINESS = {
   name: 'Test Traders',
@@ -65,6 +73,8 @@ export async function startApp({
   dir = mkdtempSync(path.join(tmpdir(), 'gst-test-')),
   keepDir = false,
   recovery = null,
+  fast2sms = fakeFast2Sms(),
+  sms = createSms({ provider: 'fast2sms', apiKey: 'test-key', otpId: 'test-template' }, { fetch: fast2sms.fetch }),
   ...options
 } = {}) {
   const clock = { today, now: () => Date.now() };
@@ -72,7 +82,7 @@ export async function startApp({
   const mails = [];
   const transport = { sendMail: async (message) => mails.push(message) };
   const mailer = new Mailer({ from: 'app@example.com', hosted: false }, { logger: silentLogger, transport });
-  const app = createApp({ accounts, mailer, logger: silentLogger, clock: () => clock.today, now: () => clock.now(), ...options });
+  const app = createApp({ accounts, mailer, sms, logger: silentLogger, clock: () => clock.today, now: () => clock.now(), ...options });
   const server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://localhost:${server.address().port}`;
@@ -99,7 +109,18 @@ export async function startApp({
   const lastCode = () => /^\d{6}$/m.exec(mails.at(-1).text)[0];
   const lastResetToken = () => /reset-password\?token=([\w-]+)/.exec(mails.at(-1).text)[1];
 
+  const lastSmsCode = () => fast2sms.lastCode(fast2sms.requests.findLast((request) => request.action === 'send').body.mobile);
+  /** The email code of a sign up, then the SMS code that it leads to. */
+  const confirmSignUp = async (challenge, code, headers) => {
+    const emailed = await send('POST', '/api/sign-up/confirm', { challenge, code });
+    if (emailed.status !== 202) return emailed;
+    return send('POST', '/api/sign-up/phone', { challenge: emailed.body.challenge, code: fast2sms.lastCode(fast2sms.requests.at(-1).body.mobile) }, headers);
+  };
+
   return {
+    fast2sms,
+    lastSmsCode,
+    confirmSignUp,
     accounts,
     clock,
     mails,
@@ -111,11 +132,11 @@ export async function startApp({
       if (started.status !== 202) return started;
       return send('POST', '/api/login/verify', { challenge: started.body.challenge, code: lastCode() }, headers);
     },
-    /** Sign up and type in the code from the email. */
+    /** Sign up and type in the codes from the email and the SMS. */
     async signUp(person) {
       const started = await send('POST', '/api/sign-up', person);
       if (started.status !== 202) throw new Error(started.body.message);
-      return send('POST', '/api/sign-up/confirm', { challenge: started.body.challenge, code: lastCode() });
+      return confirmSignUp(started.body.challenge, lastCode());
     },
     send,
     signOutLocally: () => {

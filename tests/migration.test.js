@@ -105,7 +105,9 @@ describe('database migrations', () => {
         version,
       );
       const opened = await Accounts.open(folder);
-      assert.equal((await schemaVersion(opened.db)).version, 5, `from ${version}`);
+      assert.equal((await schemaVersion(opened.db)).version, 7, `from ${version}`);
+      const kept = await opened.find('kept');
+      assert.deepEqual([kept.full_name, kept.phone], [null, null], 'nothing is made up');
       assert.equal((await opened.find('kept')).username, 'kept');
       await opened.close();
     }
