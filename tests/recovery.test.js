@@ -84,8 +84,14 @@ describe('backup sets and recovery', () => {
   let app;
   let dir;
   const settings = () => ({ ...cloud.settings(), journal: { url: database('journal').url, authToken: database('journal').token } });
-  const person = { username: 'asha', email: 'asha@example.com', password: 'correct horse battery' };
-  const login = { login: person.username, password: person.password };
+  const person = {
+    fullName: 'Asha',
+    email: 'asha@example.com',
+    phone: '+919811111111',
+    password: 'correct horse battery',
+    confirmPassword: 'correct horse battery',
+  };
+  const login = { login: person.email, password: person.password };
 
   before(async () => {
     cloud = fakeCloud();
@@ -126,7 +132,7 @@ describe('backup sets and recovery', () => {
 
   test('central and journal restore into empty databases; a password changed since then is not revived', async () => {
     const set = path.join(dir, listSets(dir).at(-1));
-    const userId = (await app.accounts.find(person.username)).id;
+    const userId = (await app.accounts.find(person.email)).id;
     await app.accounts.noteSecurity(userId, 'password changed');
     const journalDump = await dumpTables(app.accounts.journal.db, 'journal');
     const central = readBackup(recovery.key, path.join(set, 'central.gstbk'));
@@ -144,14 +150,14 @@ describe('backup sets and recovery', () => {
   });
 
   test('a declared recovery starts a series that was never used', async () => {
-    const userId = (await app.accounts.find(person.username)).id;
+    const userId = (await app.accounts.find(person.email)).id;
     assert.deepEqual(await declareRecovery(app.accounts, userId, 'test'), { invoice: 'R-01', credit_note: 'C-01', quotation: 'Q-01' });
     assert.equal((await declareRecovery(app.accounts, userId, 'test again')).invoice, 'R-02');
     assert.equal((await app.accounts.journal.verify(await app.accounts.uid(userId))).ok, true);
   });
 
   test('a journal that went back in time stops numbering', async () => {
-    const userId = (await app.accounts.find(person.username)).id;
+    const userId = (await app.accounts.find(person.email)).id;
     const account = await app.accounts.uid(userId);
     await app.accounts.db.run('UPDATE journal_checkpoints SET n = n + 5 WHERE account = ?', [account]);
     assert.equal((await app.accounts.journal.verify(account)).reason, 'rolled back');

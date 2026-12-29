@@ -1,5 +1,7 @@
 // Rules for new passwords. The browser shows them while typing and the server enforces them.
 
+import { normalizePhone } from './phone.js';
+
 export const MIN_PASSWORD_LENGTH = 10;
 
 /** Long passwords that attackers try first. Shorter ones are already refused by the length rule. */
@@ -47,8 +49,12 @@ const COMMON = [
 ];
 
 /** Returns a message that explains the problem, or null when the password may be used. */
-export function passwordProblem(password, { username = '', email = '' } = {}) {
+export function passwordProblem(password, { username = '', email = '', phone = '' } = {}) {
   const lower = password.toLowerCase();
+  if (email && lower === email.trim().toLowerCase()) return 'Do not use your email address as the password.';
+  // In any spelling: with spaces, hyphens, a leading 0 or the country code.
+  const number = phone && normalizePhone(phone);
+  if (number && normalizePhone(password) === number) return 'Do not use your phone number as the password.';
   if (password.length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
   if (COMMON.includes(lower)) return 'This password is on lists that attackers try first. Choose another one.';
   if (new Set(lower).size < 5) return 'Use more different characters.';

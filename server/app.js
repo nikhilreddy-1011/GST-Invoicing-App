@@ -1,7 +1,8 @@
 import compression from 'compression';
 import express from 'express';
 import helmet from 'helmet';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
@@ -11,6 +12,7 @@ import { ROOT, VERSION } from './config.js';
 import { AppError, conflict, invalid, notFound } from './errors.js';
 import { AttemptLimiter } from './accounts.js';
 import { sessionUserId } from './auth.js';
+import { noSms } from './sms.js';
 import { scrub } from './books/secrets.js';
 import { withRequest } from './recovery/numbering.js';
 import { addAccountRoutes, addPublicRoutes } from './routes/access.js';
@@ -52,7 +54,11 @@ export function createApp({
   appUrl = 'http://localhost:3000',
   localTestCode = false,
   logClientIp = false,
+  sms = noSms,
+  smsDailyLimit = 100,
+  proxySecret = null,
 }) {
+  accounts.trustMockPhones = sms.name === 'mock';
   const app = express();
   const invoiceEmails = new AttemptLimiter(accounts.db, { max: 50, lockMs: DAY_MS, now });
 
@@ -60,6 +66,9 @@ export function createApp({
   if (trustProxy) app.set('trust proxy', Number(trustProxy));
   // The pages can be on another host that passes /api on to this server, such as Vercel.
   const appOrigin = new URL(appUrl).origin;
+  // Our own front end proves itself with a shared secret. Only then is the first address in
+  // X-Forwarded-For believed, so that people behind it get separate limits.
+  if (proxySecret) app.use(trustFrontEnd(proxySecret));
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -83,7 +92,7 @@ export function createApp({
     await accounts.db.get('SELECT 1');
     res.json({ status: 'ok', version: VERSION });
   });
-  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode };
+  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode, sms, smsDailyLimit };
   const access = addPublicRoutes(app, context);
 
   // Everything below needs a signed-in user.
@@ -96,6 +105,7 @@ export function createApp({
   // And everything below here needs a confirmed email, and works only on that user's own book.
   app.use('/api', async (req, res, next) => {
     if (!req.user.emailVerified) return next(new AppError(403, 'Confirm your email address first.'));
+    if (!req.user.fullName) return next(new AppError(403, 'Add your name first.'));
     req.book = await accounts.book(req.user.id);
     return next();
   });
@@ -368,6 +378,19 @@ export function createApp({
 
   app.use(handleErrors(logger, accounts));
   return app;
+}
+
+function trustFrontEnd(secret) {
+  const expected = createHash('sha256').update(secret).digest();
+  return (req, res, next) => {
+    const given = req.headers['x-proxy-secret'];
+    delete req.headers['x-proxy-secret'];
+    if (given && timingSafeEqual(createHash('sha256').update(given).digest(), expected)) {
+      const first = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+      if (isIP(first)) Object.defineProperty(req, 'ip', { value: first, configurable: true });
+    }
+    next();
+  };
 }
 
 function limitBytes(limit) {

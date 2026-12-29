@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased (security fixes, not yet deployed)
+
+- A business database is held only after the email code is right, and released when the SMS cannot be sent or checked.
+- Test codes need `LOCAL_TEST_MODE=true` as well as `NODE_ENV=development`, and are refused on any sign of hosting.
+- An older account needs its recovery code to get an email address it did not have. `npm run set-email` is for those without one.
+- A password may not be the account's email address or phone number. Wrong current passwords are limited. One password cannot be tried on many accounts.
+- SMS limits per account and per day (`SMS_DAILY_LIMIT`). Sign up no longer says whether an email address has an account.
+- `PROXY_SECRET` lets a front end that proves itself pass on visitors' addresses.
+- `render.yaml` uses the free plan, with no disk.
+
+## Unreleased (sign up and sign in with email or phone, not yet deployed)
+
+- Sign up asks for full name, email, phone number, password and the password again. Usernames are gone.
+- Sign in takes the email address or the phone number. The code always goes to the email address.
+- Phone numbers are proved by an SMS code through Fast2SMS before an account is created. `SMS_PROVIDER` chooses `fast2sms` or, on your own computer only, `mock`.
+- Numbers saved earlier show as Unverified and do not work for sign in until proved. Changing a number needs the password and an SMS code, under Account.
+- Older accounts are now asked only for a name before their book opens.
+- Login database version 7. An older app refuses to open it.
+- A connection with over 100 failed sign-ins in an hour is slowed only for logins that already failed. Signing in ends the browser's earlier session.
+
 ## Unreleased (Turso migration, Phase 7, not yet deployed)
 
 ### Turso mode (`DB_DRIVER=turso`, off by default)

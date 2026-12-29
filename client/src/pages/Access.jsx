@@ -25,9 +25,12 @@ export function AccessPage({ session, onDone, notice }) {
   const [message, setMessage] = useState(notice);
   // An account from before emails were needed is signed in, but cannot open its book yet.
   const needsEmail = Boolean(session.username) && !session.emailVerified;
+  // An account from before names and phone numbers were kept.
+  const needsProfile = Boolean(session.username) && session.emailVerified && !session.profileComplete;
   let step = mode;
   if (recovery) step = 'code';
   else if (needsEmail) step = 'add-email';
+  else if (needsProfile) step = 'add-profile';
 
   return (
     <main className="access">
@@ -45,6 +48,7 @@ export function AccessPage({ session, onDone, notice }) {
                 <Recover {...{ login, setLogin }} onRecovered={(code) => setRecovery({ code, signedIn: false })} onBack={() => setMode('sign-in')} />
               )}
               {step === 'add-email' && <AddEmail session={session} onDone={onDone} />}
+              {step === 'add-profile' && <AddProfile session={session} onDone={onDone} />}
               {step === 'code' && (
                 <SaveCode
                   {...recovery}
@@ -127,7 +131,7 @@ function SignIn({ login, setLogin, onDone, onForgot, notice }) {
           }}
         />
         <button type="button" className="link access-back" onClick={back}>
-          Back
+          Back to sign in
         </button>
       </>
     );
@@ -144,8 +148,8 @@ function SignIn({ login, setLogin, onDone, onForgot, notice }) {
         </p>
       )}
       <TextField
-        label="Username or email"
-        placeholder="name@company.com"
+        label="Email address or phone number"
+        placeholder="name@company.com or 98765 43210"
         value={login}
         onChange={(value) => {
           setLogin(value);
@@ -176,7 +180,7 @@ function SignIn({ login, setLogin, onDone, onForgot, notice }) {
       </div>
       <AccessNotice lock={lock} error={signIn.error} />
       <SubmitButton lock={lock} busy={signIn.busy} busyLabel="Signing in">
-        Sign in
+        Sign In
       </SubmitButton>
     </AccessForm>
   );
@@ -185,7 +189,9 @@ function SignIn({ login, setLogin, onDone, onForgot, notice }) {
 /** For an account from before emails were needed: an address to send the sign-in code to. */
 function SignInEmail({ request, onSent, onBack }) {
   const [email, setEmail] = useState(request.email);
-  const send = useAction(async () => onSent(await api.post('/login/email', { ticket: request.ticket, email })));
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const isNewAddress = email.trim().toLowerCase() !== request.email.toLowerCase();
+  const send = useAction(async () => onSent(await api.post('/login/email', { ticket: request.ticket, email, ...(isNewAddress && { recoveryCode }) })));
   const fields = send.error?.fields ?? {};
 
   return (
@@ -205,6 +211,16 @@ function SignInEmail({ request, onSent, onBack }) {
           autoComplete="email"
           autoFocus
         />
+        {isNewAddress && (
+          <RecoveryProof
+            value={recoveryCode}
+            onChange={(value) => {
+              setRecoveryCode(value);
+              send.clearErrors(['recoveryCode']);
+            }}
+            error={fields.recoveryCode}
+          />
+        )}
         {Object.keys(fields).length === 0 && <FormError error={send.error} />}
         <SubmitButton busy={send.busy} busyLabel="Sending the code">
           Send code
@@ -219,9 +235,12 @@ function SignInEmail({ request, onSent, onBack }) {
 
 function SignUp({ login, setLogin, onCreated }) {
   useTitle('Sign up');
-  const [form, setForm] = useState({ username: login.includes('@') ? '' : login, email: login.includes('@') ? login : '', password: '' });
+  const isEmail = login.includes('@');
+  const [form, setForm] = useState({ fullName: '', email: isEmail ? login : '', phone: isEmail ? '' : login, password: '', confirmPassword: '' });
   const [loadSample, setLoadSample] = useState(true);
   const [request, setRequest] = useState(null);
+  // After the email code: the SMS code that was sent to the new number.
+  const [sms, setSms] = useState(null);
   const signUp = useAction(async () => setRequest(await api.post('/sign-up', { ...form, loadSample })));
   const fields = signUp.error?.fields ?? {};
   const change = (values) => {
@@ -229,17 +248,43 @@ function SignUp({ login, setLogin, onCreated }) {
     signUp.clearErrors(Object.keys(values));
   };
 
+  const startOver = () => {
+    setRequest(null);
+    setSms(null);
+  };
+
+  if (sms) {
+    return (
+      <>
+        <Steps current={3} />
+        <Heading title="Verify Your Phone">Your account is created as soon as you enter the SMS code.</Heading>
+        <CodeForm
+          key="sms"
+          sms
+          request={sms}
+          submitLabel="Verify & Create Account"
+          onConfirm={async (code) => onCreated((await api.post('/sign-up/phone', { challenge: sms.challenge, code })).recoveryCode)}
+        />
+        <button type="button" className="link access-back" onClick={startOver}>
+          Start again
+        </button>
+      </>
+    );
+  }
+
   if (request) {
     return (
       <>
-        <Heading title="Verify Your Email">Your account is created as soon as you enter the code.</Heading>
+        <Steps current={2} />
+        <Heading title="Verify Your Email">After this we verify your phone number.</Heading>
         <CodeForm
+          key="email"
           request={request}
           email={form.email}
-          submitLabel="Verify & Create Account"
-          onConfirm={async (code) => onCreated((await api.post('/sign-up/confirm', { challenge: request.challenge, code })).recoveryCode)}
+          submitLabel="Verify Email"
+          onConfirm={async (code) => setSms(await api.post('/sign-up/confirm', { challenge: request.challenge, code }))}
         />
-        <button type="button" className="link access-back" onClick={() => setRequest(null)}>
+        <button type="button" className="link access-back" onClick={startOver}>
           Back
         </button>
       </>
@@ -248,18 +293,9 @@ function SignUp({ login, setLogin, onCreated }) {
 
   return (
     <AccessForm action={signUp}>
+      <Steps current={1} />
       <Heading title="Create your account">Each account has its own private book.</Heading>
-      <TextField
-        label="Username"
-        value={form.username}
-        onChange={(username) => {
-          change({ username });
-          setLogin(username);
-        }}
-        error={fields.username}
-        autoComplete="username"
-        autoFocus
-      />
+      <TextField label="Full Name" value={form.fullName} onChange={(fullName) => change({ fullName })} error={fields.fullName} autoComplete="name" autoFocus />
       <TextField
         label="Email"
         type="email"
@@ -270,7 +306,27 @@ function SignUp({ login, setLogin, onCreated }) {
         hint="We send a code to this address."
         autoComplete="email"
       />
+      <TextField
+        label="Phone Number"
+        type="tel"
+        placeholder="98765 43210"
+        value={form.phone}
+        onChange={(phone) => {
+          change({ phone });
+          setLogin(phone);
+        }}
+        error={fields.phone}
+        hint="An Indian mobile number. We send it a code by SMS."
+        autoComplete="tel"
+      />
       <NewPasswordField label="Password" value={form.password} onChange={(password) => change({ password })} error={fields.password} person={form} />
+      <PasswordField
+        label="Confirm Password"
+        value={form.confirmPassword}
+        onChange={(confirmPassword) => change({ confirmPassword })}
+        error={fields.confirmPassword}
+        autoComplete="new-password"
+      />
       <fieldset className="choices">
         <legend>Start with</legend>
         <Choice checked={loadSample} onChange={() => setLoadSample(true)} title="A sample business">
@@ -282,9 +338,57 @@ function SignUp({ login, setLogin, onCreated }) {
       </fieldset>
       {Object.keys(fields).length === 0 && <FormError error={signUp.error} />}
       <SubmitButton busy={signUp.busy} busyLabel="Sending the code">
-        Continue
+        Create Account
       </SubmitButton>
     </AccessForm>
+  );
+}
+
+/** Where someone is in signing up. */
+function Steps({ current }) {
+  return (
+    <ol className="steps" aria-label="Sign-up progress">
+      {['Details', 'Email', 'Phone'].map((label, index) => (
+        <li key={label} className={index + 1 <= current ? 'done' : undefined} aria-current={index + 1 === current ? 'step' : undefined}>
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** For an account that has no name yet. A phone number is added and verified in Settings. */
+function AddProfile({ session, onDone }) {
+  useTitle('Complete your profile');
+  const [form, setForm] = useState({ fullName: session.fullName });
+  const save = useAction(async () => {
+    await api.post('/profile', form);
+    onDone();
+  });
+  const fields = save.error?.fields ?? {};
+  const change = (values) => {
+    setForm({ ...form, ...values });
+    save.clearErrors(Object.keys(values));
+  };
+  const signOut = async () => {
+    await api.post('/logout').catch(() => {});
+    onDone();
+  };
+
+  return (
+    <>
+      <AccessForm action={save}>
+        <Heading title="Complete your profile">Every account now needs a name. Your data is unchanged. You can verify a phone number later in Settings.</Heading>
+        <TextField label="Full Name" value={form.fullName} onChange={(fullName) => change({ fullName })} error={fields.fullName} autoComplete="name" autoFocus />
+        {Object.keys(fields).length === 0 && <FormError error={save.error} />}
+        <SubmitButton busy={save.busy} busyLabel="Saving">
+          Save and open my book
+        </SubmitButton>
+      </AccessForm>
+      <button type="button" className="link access-back" onClick={signOut}>
+        Sign out
+      </button>
+    </>
   );
 }
 
@@ -292,7 +396,10 @@ function AddEmail({ session, onDone }) {
   useTitle('Confirm your email');
   const [email, setEmail] = useState(session.email);
   const [request, setRequest] = useState(null);
-  const start = useAction(async () => setRequest(await api.post('/email', { email })));
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const isNewAddress = email.trim().toLowerCase() !== session.email.toLowerCase();
+  const start = useAction(async () => setRequest(await api.post('/email', { email, currentPassword, ...(isNewAddress && { recoveryCode }) })));
   const fields = start.error?.fields ?? {};
   const signOut = async () => {
     await api.post('/logout').catch(() => {});
@@ -301,7 +408,7 @@ function AddEmail({ session, onDone }) {
 
   return (
     <>
-      <Heading title="Confirm your email">Hello {session.username}. Every account now needs a confirmed email address.</Heading>
+      <Heading title="Confirm your email">Hello{session.fullName && ` ${session.fullName}`}. Every account now needs a confirmed email address.</Heading>
       {request ? (
         <CodeForm
           request={request}
@@ -327,6 +434,26 @@ function AddEmail({ session, onDone }) {
             autoComplete="email"
             autoFocus
           />
+          <PasswordField
+            label="Current password"
+            value={currentPassword}
+            onChange={(value) => {
+              setCurrentPassword(value);
+              start.clearErrors(['currentPassword']);
+            }}
+            error={fields.currentPassword}
+            autoComplete="current-password"
+          />
+          {isNewAddress && (
+            <RecoveryProof
+              value={recoveryCode}
+              onChange={(value) => {
+                setRecoveryCode(value);
+                start.clearErrors(['recoveryCode']);
+              }}
+              error={fields.recoveryCode}
+            />
+          )}
           {Object.keys(fields).length === 0 && <FormError error={start.error} />}
           <SubmitButton busy={start.busy} busyLabel="Sending the code">
             Send code
@@ -337,6 +464,22 @@ function AddEmail({ session, onDone }) {
         {request ? 'Use another email' : 'Sign out'}
       </button>
     </>
+  );
+}
+
+/** An old account proves it is yours before it gets an email address that it did not have. */
+function RecoveryProof({ value, onChange, error }) {
+  return (
+    <TextField
+      label="Recovery code"
+      className="code-field"
+      placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
+      value={value}
+      onChange={onChange}
+      error={error}
+      hint="Shown when your account was made. If you do not have it, ask the person who runs this app."
+      autoComplete="off"
+    />
   );
 }
 
@@ -432,7 +575,7 @@ function ResetByRecoveryCode({ login, setLogin, onRecovered }) {
 
   return (
     <AccessForm action={recover}>
-      <TextField label="Username or email" value={login} onChange={change(setLogin)} error={fields.login} autoComplete="username" />
+      <TextField label="Email address or phone number" value={login} onChange={change(setLogin)} error={fields.login} autoComplete="username" />
       <TextField
         label="Recovery code"
         className="code-field"
@@ -443,7 +586,7 @@ function ResetByRecoveryCode({ login, setLogin, onRecovered }) {
         autoComplete="off"
         autoFocus
       />
-      <NewPasswordField label="New password" value={newPassword} onChange={change(setNewPassword)} error={fields.newPassword} person={{ username: login }} />
+      <NewPasswordField label="New password" value={newPassword} onChange={change(setNewPassword)} error={fields.newPassword} person={{ email: login }} />
       <AccessNotice lock={lock} error={recover.error} />
       <SubmitButton lock={lock} busy={recover.busy} busyLabel="Saving">
         Save new password

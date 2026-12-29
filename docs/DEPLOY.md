@@ -4,7 +4,7 @@ The browser talks only to the Vercel address. Vercel passes `/api/...` on to Ren
 
 Do the steps in this order, because each platform needs the other one's address.
 
-Sections 1 to 4 describe the default setup, with SQLite files on a Render disk. For Turso, read [Turso mode](#turso-mode) first.
+`render.yaml` uses Render's **free** plan. A free service cannot have a disk, so the data must be in Turso: read [Turso mode](#turso-mode) first. Keeping SQLite files on Render needs a paid instance and a paid disk, which this setup does not use.
 
 ## 1. Vercel
 
@@ -23,43 +23,55 @@ Import the GitHub repository, branch `main`.
 
 ## 2. Render
 
-A persistent disk needs a paid instance. In the dashboard choose **New > Blueprint** and pick the repository. `render.yaml` creates one web service with a 1 GB disk.
+A new service: in the dashboard choose **New > Blueprint** and pick the repository. `render.yaml` creates one free web service with no disk, and no deploy starts by itself. For a service that already exists, do **not** apply the Blueprint: a different service name can create a second service. Compare the settings by hand.
 
 | Setting | Value |
 |---|---|
+| Instance type | Free |
 | Runtime | Node |
 | Build Command | `npm ci --omit=dev --ignore-scripts` |
 | Start Command | `node server/index.js` |
 | Health Check Path | `/api/health` |
-| Disk | mounted at `/var/data`, 1 GB |
+| Disk | none |
 
 | Variable | Value |
 |---|---|
 | `NODE_VERSION` | `22` |
 | `NODE_ENV` | `production` |
-| `DATA_DIR` | `/var/data/gst-invoicing` |
+| `DB_DRIVER` and the Turso settings | see [Turso mode](#settings) |
 | `TRUST_PROXY` | `true` |
 | `MAIL_DOMAIN` | `gstinvoice.learniq.study` |
 | `APP_URL` | the Vercel address from step 1, without a slash at the end |
 | `RESEND_API_KEY` | your key, typed only into Render |
+| `SMS_PROVIDER` | `fast2sms` |
+| `FAST2SMS_API_KEY` | your key, typed only into Render |
+| `FAST2SMS_OTP_ID` | your Smart OTP template ID |
+
+Never set `LOCAL_TEST_MODE` or `SMS_PROVIDER=mock` here: the server refuses to start. For the Fast2SMS account see [Phone codes by SMS](../README.md#phone-codes-by-sms). Without the two values, the server runs but nobody can sign up or change a phone number.
 
 Do not set `PORT` (Render sets it), `ADMIN_*` or `LOAD_SAMPLE_DATA`. `ALLOW_SIGN_UP=false` stops strangers from creating accounts, after you have made yours.
 
-The database is a folder, not one file: `accounts.db` plus `books/<account>/`. That is why the setting is `DATA_DIR`.
+With local files (not on the free plan) the database is a folder, `accounts.db` plus `books/<account>/`, named by `DATA_DIR`.
 
 ## 3. Connect them
 
-In `vercel.json` replace `https://replace-with-your-render-url.invalid` with the address of the Render service. Commit and push. Both platforms deploy again.
+`vercel.json` passes `/api` on to one Render address. Check that it is the address of your service. After a change, commit, push and deploy both.
 
 ## 4. Check the live site
 
 1. `https://YOUR-VERCEL-ADDRESS/api/health` shows `"status":"ok"`.
-2. Sign up, sign out, sign in with the emailed code. `123456` must be refused.
+2. Sign up with your own email and phone, sign out, sign in with the emailed code. Both the email and the SMS must arrive, and `123456` must be refused.
 3. Use **Forgot password?**. The link must start with the Vercel address.
 4. Reload the page on `/invoices`.
 5. Make an invoice, open its PDF, then redeploy on Render. The invoice must still be there.
-6. Rate limits use the visitor's address. Set `LOG_CLIENT_IP=true` on Render, sign in once and read the log. If `ip` is not your own public address, raise `PROXY_HOPS` by one and look again. Then remove `LOG_CLIENT_IP`.
+6. Check the rate limits as described below.
 7. If you use backups, download one and restore it through the Vercel address.
+
+## Rate limits behind Vercel and Render
+
+Requests go through Vercel and Render's own proxy before they reach the app. With `TRUST_PROXY=true` alone, the app may see Vercel's address for everyone, and then visitors share the limits for sign up, email and SMS. Do **not** fix this by raising `PROXY_HOPS`: the Render address is public, and anyone who calls it directly could then choose their own address and escape the limits.
+
+The server has an opt-in fix. Set `PROXY_SECRET` (at least 32 random characters) on Render and make Vercel send the same value as the `x-proxy-secret` header. Only then is the visitor's address taken from `X-Forwarded-For`. Vercel cannot add a secret header with `rewrites`; it needs a [request header transform](https://vercel.com/docs/routing/rewrites) in `routes`, which replaces the `rewrites` and `headers` blocks of `vercel.json`. **That change has not been made or tested.** Try it on a preview deployment first. To see which address the app uses, set `LOG_CLIENT_IP=true` for a short time.
 
 ## Move your local data to Render
 

@@ -13,7 +13,7 @@ export async function recoverCentral(accounts, { since }) {
   report.deleted = await accounts.reconcileDeletions();
 
   // Everyone signs in again, and old codes and links stop working.
-  for (const table of ['sessions', 'email_codes', 'password_resets', 'attempts']) await db.run(`DELETE FROM ${table}`);
+  for (const table of ['sessions', 'email_codes', 'phone_codes', 'password_resets', 'attempts']) await db.run(`DELETE FROM ${table}`);
 
   const events = await journal.db.all("SELECT account, detail FROM events WHERE kind = 'security' AND at >= ?", [since]);
   for (const account of new Set(events.filter((event) => event.detail.startsWith('password')).map((event) => event.account))) {

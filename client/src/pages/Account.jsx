@@ -9,6 +9,131 @@ import { dateTime, Loaded, Pager } from '../components/display.jsx';
 import { FormActions, FormError, PasswordField, TextField } from '../components/forms.jsx';
 import { useToast } from '../components/Toast.jsx';
 
+export function ProfileForm() {
+  const session = useLoad('/session');
+  return (
+    <>
+      <section className="card">
+        <h2>Your profile</h2>
+        <Loaded state={session}>{(user) => <NameFields user={user} onSaved={session.reload} />}</Loaded>
+      </section>
+      <section className="card">
+        <h2>Phone number</h2>
+        <Loaded state={session}>{(user) => <PhoneFields user={user} onVerified={session.reload} />}</Loaded>
+      </section>
+    </>
+  );
+}
+
+function NameFields({ user, onSaved }) {
+  const toast = useToast();
+  const [fullName, setFullName] = useState(user.fullName);
+  const save = useAction(async () => {
+    await api.post('/profile', { fullName });
+    toast('Profile saved.');
+    onSaved();
+  });
+  const fields = save.error?.fields ?? {};
+
+  return (
+    <form
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.run();
+      }}
+    >
+      <div className="form-grid two">
+        <TextField
+          label="Full Name"
+          value={fullName}
+          onChange={(value) => {
+            setFullName(value);
+            save.clearErrors(['fullName']);
+          }}
+          error={fields.fullName}
+          autoComplete="name"
+        />
+      </div>
+      {Object.keys(fields).length === 0 && <FormError error={save.error} />}
+      <FormActions busy={save.busy} busyLabel="Saving" submitLabel="Save profile" />
+    </form>
+  );
+}
+
+function PhoneFields({ user, onVerified }) {
+  const toast = useToast();
+  const [form, setForm] = useState({ phone: user.phoneVerified ? '' : user.phone, currentPassword: '' });
+  const [request, setRequest] = useState(null);
+  const start = useAction(async () => setRequest(await api.post('/phone', form)));
+  const fields = start.error?.fields ?? {};
+  const change = (values) => {
+    setForm({ ...form, ...values });
+    start.clearErrors(Object.keys(values));
+  };
+
+  return (
+    <>
+      <p>
+        {user.phone ? (
+          <>
+            <strong>{user.phone}</strong>{' '}
+            <span className={`tag tag-${user.phoneVerified ? 'paid' : 'overdue'}`}>{user.phoneVerified ? 'Verified' : 'Unverified'}</span>
+          </>
+        ) : (
+          'No number yet.'
+        )}
+      </p>
+      <p>You can sign in with your email address. A verified number can be used instead; the code still goes to your email.</p>
+      <form
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          start.run();
+        }}
+      >
+        <div className="form-grid two">
+          <TextField
+            label={user.phoneVerified ? 'New phone number' : 'Phone number'}
+            type="tel"
+            placeholder="98765 43210"
+            value={form.phone}
+            onChange={(phone) => change({ phone })}
+            error={fields.phone}
+            autoComplete="tel"
+          />
+          <PasswordField
+            label="Current password"
+            value={form.currentPassword}
+            onChange={(currentPassword) => change({ currentPassword })}
+            error={fields.currentPassword}
+            autoComplete="current-password"
+          />
+        </div>
+        {Object.keys(fields).length === 0 && <FormError error={start.error} />}
+        <FormActions busy={start.busy} busyLabel="Sending" submitLabel="Send SMS code" />
+      </form>
+      <AnimatePresence>
+        {request && (
+          <Dialog title="Verify your phone number" onClose={() => setRequest(null)}>
+            <CodeForm
+              sms
+              request={request}
+              onConfirm={async (code) => {
+                await api.post('/phone/verify', { challenge: request.challenge, code });
+                setRequest(null);
+                setForm({ phone: '', currentPassword: '' });
+                toast('Phone number verified.');
+                onVerified();
+              }}
+            />
+          </Dialog>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
+
 export function EmailForm() {
   const toast = useToast();
   const session = useLoad('/session');

@@ -1,30 +1,48 @@
-# Render Blueprint for the server. The paid plan is needed: only it can have a disk.
+# Render Blueprint for the server, on the free plan. A free service cannot have a disk, so
+# everything it stores on its own machine is lost at each deploy or restart. The data must
+# therefore be in Turso: see docs/RECOVERY.md. Without DB_DRIVER=turso the app refuses to start.
 services:
   - type: web
     name: gst-invoicing-api
     runtime: node
-    plan: starter
+    plan: free
     region: singapore
     branch: main
+    # No deploy starts by itself when the branch changes. Deploy from the dashboard.
+    autoDeployTrigger: "off"
     buildCommand: npm ci --omit=dev --ignore-scripts
     startCommand: node server/index.js
     healthCheckPath: /api/health
-    disk:
-      name: gst-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "22"
       - key: NODE_ENV
         value: production
-      - key: DATA_DIR
-        value: /var/data/gst-invoicing
       - key: TRUST_PROXY
         value: "true"
       - key: MAIL_DOMAIN
         value: gstinvoice.learniq.study
-      # Asked for in the dashboard, so that they are never in the repository.
+      - key: SMS_PROVIDER
+        value: fast2sms
+      # "sync: false" values are typed into the dashboard, so that they are never in the repository.
+      - key: DB_DRIVER
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: TURSO_TOKEN_KEY
+        sync: false
+      - key: TURSO_JOURNAL_URL
+        sync: false
+      - key: TURSO_JOURNAL_TOKEN
+        sync: false
+      - key: RECOVERY_KEY
+        sync: false
+      - key: FAST2SMS_API_KEY
+        sync: false
+      - key: FAST2SMS_OTP_ID
+        sync: false
       - key: APP_URL
         sync: false
       - key: RESEND_API_KEY

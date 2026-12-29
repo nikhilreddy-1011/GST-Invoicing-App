@@ -31,6 +31,7 @@ const CENTRAL_TABLES = [
   'account_deletions',
   'book_slots',
   'password_resets',
+  'phone_codes',
   'email_codes',
   'attempts',
   'sessions',

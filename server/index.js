@@ -6,13 +6,14 @@ import { logger } from './logger.js';
 import { Mailer } from './mailer.js';
 import { hashPassword } from './passwords.js';
 import { loadSampleData } from './services/sample.js';
-import { parse, signUpSchema } from './validation.js';
+import { createSms } from './sms.js';
+import { adminSchema, parse } from './validation.js';
 import { todayInIndia } from '../shared/dates.js';
 
 /** For a hosted copy: the owner's account is ready before anyone opens the site. */
 async function createAccountFromEnvironment(accounts, config) {
   if (!config.admin || (await accounts.any())) return;
-  const input = parse(signUpSchema, { ...config.admin, loadSample: config.loadSampleData });
+  const input = parse(adminSchema, { ...config.admin, loadSample: config.loadSampleData });
   const { userId } = await accounts.create({ ...input, passwordHash: await hashPassword(input.password) });
   if (input.loadSample) await loadSampleData((await accounts.book(userId)).db, todayInIndia());
   logger.info('Account created from ADMIN_USERNAME', { sampleData: input.loadSample });
@@ -47,8 +48,9 @@ async function main() {
   setInterval(() => tidy().catch((error) => logger.warn('The daily tidy-up failed', { reason: scrub(error.message) })), 24 * 60 * 60 * 1000).unref();
   await createAccountFromEnvironment(accounts, config);
 
-  const { trustProxy, allowSignUp, appUrl, localTestCode, logClientIp } = config;
-  const app = createApp({ accounts, mailer, logger, trustProxy, allowSignUp, appUrl, localTestCode, logClientIp });
+  const { trustProxy, allowSignUp, appUrl, localTestCode, logClientIp, smsDailyLimit, proxySecret } = config;
+  const sms = createSms(config.sms, { logger });
+  const app = createApp({ accounts, mailer, logger, trustProxy, allowSignUp, appUrl, localTestCode, logClientIp, sms, smsDailyLimit, proxySecret });
   const server = app.listen(config.port, (error) => {
     if (error) {
       const reason = error.code === 'EADDRINUSE' ? `Port ${config.port} is already in use. Set PORT to another number.` : error.message;
@@ -58,6 +60,9 @@ async function main() {
     logger.info(`GST Invoicing ${VERSION} is running at http://localhost:${server.address().port}`, { dataDir: config.dataDir });
     if (!mailer.usable) logger.warn('Set RESEND_API_KEY. Until then nobody can sign up or sign in, because the app cannot send codes');
     else if (!mailer.sends) logger.warn('Email is not set up. Confirmation codes appear here in the terminal');
+    if (config.sms.provider === 'mock') logger.warn('SMS test mode: no SMS is sent. The code is 123456, only in a browser on this computer');
+    else if (!config.sms.provider) logger.warn('SMS_PROVIDER is not set, so no phone number can be verified and nobody can sign up');
+    else if (!config.sms.apiKey || !config.sms.otpId) logger.warn('Set FAST2SMS_API_KEY and FAST2SMS_OTP_ID. Until then no phone number can be verified');
     if (localTestCode) logger.warn('Development mode: sign in from this computer with the fixed test code. Never use this on a server');
   });
 

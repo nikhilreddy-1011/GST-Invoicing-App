@@ -126,7 +126,12 @@
 .access .otp input, .otp input { width: 100%; min-width: 0; min-height: 3.4rem; padding: 0; font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
 .otp.has-error input { border-color: var(--bad); }
 .otp-note { margin: 0 0 0.9rem; padding: 0.55rem 0.8rem; border: 1px dashed var(--brand); border-radius: 10px; background: #f6f5ff; color: var(--brand-dark); font-size: 0.875rem; text-align: center; }
+.code-sent + .otp-note { margin-top: 0.75rem; }
 .otp-error { margin: 0 0 0.9rem; text-align: center; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin: 1rem 0 0; padding: 0; list-style: none; font-size: 0.8rem; text-align: center; }
+.steps li { padding-top: 0.4rem; border-top: 3px solid var(--line); color: var(--muted); }
+.steps li.done { border-color: var(--brand); color: var(--brand-dark); }
+.steps li[aria-current] { font-weight: 700; }
 .otp-success { display: flex; align-items: center; justify-content: center; gap: 0.45rem; margin: 0 0 0.9rem; color: var(--brand-dark); font-size: 0.875rem; }
 .otp-success svg { flex: none; width: 1.1rem; height: 1.1rem; }
 .access .otp + .button, .access .otp-note + .button, .access .otp-error + .button, .access .otp-success + .button, .otp + .button, .otp-note + .button, .otp-error + .button { margin-top: 0; }

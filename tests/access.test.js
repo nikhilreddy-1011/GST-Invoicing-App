@@ -13,6 +13,8 @@ import { loadSampleData } from '../server/services/sample.js';
 import { Store } from '../server/store.js';
 import { line, LOGIN, OWNER, startApp, startReadyApp } from './helpers.js';
 
+const person = (email, phone, password = 'a fairly long one') => ({ fullName: 'Someone', email, phone, password, confirmPassword: password });
+
 describe('Sign up and sign in', () => {
   let app;
   before(async () => {
@@ -27,17 +29,21 @@ describe('Sign up and sign in', () => {
     }
   });
 
-  it('checks a new account and needs an email', async () => {
-    const wrong = await app.send('POST', '/api/sign-up', { username: 'a b', email: 'nope', password: 'short' });
-    assert.deepEqual(Object.keys(wrong.body.fields).sort(), ['email', 'password', 'username']);
-    const none = await app.send('POST', '/api/sign-up', { username: 'owner', password: OWNER.password });
-    assert.ok(none.body.fields.email);
-    for (const password of ['short', 'password123', 'aaaaaaaaaaaa', 'my-owner-secret']) {
-      assert.ok((await app.send('POST', '/api/sign-up', { ...OWNER, password })).body.fields.password, password);
+  it('checks every field of a new account', async () => {
+    const wrong = await app.send('POST', '/api/sign-up', { fullName: ' ', email: 'nope', phone: '12', password: 'short', confirmPassword: 'other' });
+    assert.deepEqual(Object.keys(wrong.body.fields).sort(), ['confirmPassword', 'email', 'fullName', 'password', 'phone']);
+    for (const field of ['fullName', 'email', 'phone', 'password', 'confirmPassword']) {
+      const without = { ...OWNER, [field]: undefined };
+      assert.ok((await app.send('POST', '/api/sign-up', without)).body.fields[field], field);
     }
+    for (const password of ['short', 'password123', 'aaaaaaaaaaaa', 'my-owner-secret']) {
+      const person = { ...OWNER, password, confirmPassword: password };
+      assert.ok((await app.send('POST', '/api/sign-up', person)).body.fields.password, password);
+    }
+    assert.equal(app.mails.length, 0);
   });
 
-  it('creates the account only after the code from the email', async () => {
+  it('creates the account only after the codes from the email and the SMS', async () => {
     const started = await app.send('POST', '/api/sign-up', OWNER);
     assert.equal(started.status, 202);
     assert.equal(app.mails.at(-1).to, OWNER.email);
@@ -47,30 +53,72 @@ describe('Sign up and sign in', () => {
     const { challenge } = started.body;
     const wrongCode = app.lastCode() === '000000' ? '000001' : '000000';
     assert.ok((await app.send('POST', '/api/sign-up/confirm', { challenge, code: wrongCode })).body.fields.code);
-    const created = await app.send('POST', '/api/sign-up/confirm', { challenge, code: app.lastCode() });
+    const emailed = await app.send('POST', '/api/sign-up/confirm', { challenge, code: app.lastCode() });
+    assert.deepEqual([emailed.status, emailed.body.step, emailed.headers.get('set-cookie')], [202, 'sms', null]);
+    assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 401, 'no account after the email code alone');
+    const created = await app.send('POST', '/api/sign-up/phone', { challenge: emailed.body.challenge, code: app.lastSmsCode() });
     assert.equal(created.status, 201);
     assert.match(created.body.recoveryCode, /^([A-Z2-9]{5}-){3}[A-Z2-9]{5}$/);
     assert.equal((await app.send('POST', '/api/sign-up/confirm', { challenge, code: app.lastCode() })).status, 400, 'a code works once');
   });
 
-  it('refuses a username or email that is taken, in any letter case', async () => {
-    assert.ok((await app.send('POST', '/api/sign-up', { ...OWNER, username: 'OWNER', email: 'x@example.com' })).body.fields.username);
-    assert.ok((await app.send('POST', '/api/sign-up', { ...OWNER, username: 'other', email: 'Owner@Example.com' })).body.fields.email);
-  });
-
-  it('lets only one of two people have the same email', async () => {
-    const person = (username) => ({ username, email: 'same@example.com', password: 'a fairly long one' });
-    const first = await app.send('POST', '/api/sign-up', person('first-one'));
-    const firstCode = app.lastCode();
-    const second = await app.send('POST', '/api/sign-up', person('second-one'));
-    assert.equal((await app.send('POST', '/api/sign-up/confirm', { challenge: first.body.challenge, code: firstCode })).status, 400);
-    assert.equal((await app.send('POST', '/api/sign-up/confirm', { challenge: second.body.challenge, code: app.lastCode() })).status, 201);
-  });
-
-  it('signs in with the username or the email, in any letter case', async () => {
-    for (const login of ['owner', 'Owner', 'OWNER@example.com']) {
-      assert.equal((await app.login({ ...LOGIN, login })).status, 200, login);
+  it('refuses an email or phone number that is taken, however it is typed', async () => {
+    // The answer does not tell that an address is taken: its owner gets an email instead.
+    const email = await app.send('POST', '/api/sign-up', { ...OWNER, email: 'Owner@Example.com', phone: '+919800000009' });
+    assert.equal(email.status, 202);
+    assert.equal(app.mails.at(-1).subject, 'You already have a GST Invoicing account');
+    // A taken number is told only to someone who has proved an email address.
+    for (const [index, phone] of ['9876543210', '098765 43210', '+91 98765-43210', '0091 9876543210'].entries()) {
+      const started = await app.send('POST', '/api/sign-up', { ...OWNER, email: `x${index}@example.com`, phone });
+      assert.equal(started.status, 202, phone);
+      const taken = await app.send('POST', '/api/sign-up/confirm', { challenge: started.body.challenge, code: app.lastCode() });
+      assert.ok(taken.body.fields?.phone, phone);
     }
+  });
+
+  it('stores the name, one spelling of the phone number and only a hash of the password', async () => {
+    const row = await app.accounts.db.get('SELECT full_name, phone, email, password_hash FROM users WHERE email = ?', [OWNER.email]);
+    assert.deepEqual([row.full_name, row.phone, row.email], [OWNER.fullName, '+919876543210', OWNER.email]);
+    assert.match(row.password_hash, /^scrypt:/);
+  });
+
+  it('lets only one of two people have the same email or phone number', async () => {
+    for (const [one, two] of [
+      [person('same@example.com', '+919800000003'), person('same@example.com', '+919800000004')],
+      [person('a@example.com', '+919800000005'), person('b@example.com', '+919800000005')],
+    ]) {
+      const first = await app.send('POST', '/api/sign-up', one);
+      const firstCode = app.lastCode();
+      const second = await app.send('POST', '/api/sign-up', two);
+      const secondCode = app.lastCode();
+      const confirm = (started, code) => app.confirmSignUp(started.body.challenge, code);
+      const results = [(await confirm(first, firstCode)).status, (await confirm(second, secondCode)).status];
+      assert.equal(results.filter((status) => status === 201).length, 1, `${one.phone} ${two.phone}`);
+    }
+  });
+
+  it('signs in with the email or the phone number, and sends the code to the email both times', async () => {
+    for (const login of ['owner@example.com', 'OWNER@example.com', '+919876543210', '9876543210', '098765 43210']) {
+      await app.send('POST', '/api/logout');
+      app.signOutLocally();
+      const first = await app.send('POST', '/api/login', { ...LOGIN, login });
+      assert.equal(first.status, 202, login);
+      assert.equal(app.mails.at(-1).to, OWNER.email, login);
+      assert.equal(first.headers.get('set-cookie'), null);
+      assert.equal((await app.send('GET', '/api/items')).status, 401);
+      assert.equal((await app.send('POST', '/api/login/verify', { challenge: first.body.challenge, code: app.lastCode() })).status, 200);
+    }
+  });
+
+  it('does not accept a username, and says the same for any unknown login', async () => {
+    await app.accounts.db.run("UPDATE users SET username = 'oldname' WHERE email = ?", [OWNER.email]);
+    const answers = [];
+    for (const login of ['oldname', 'nobody@example.com', '+919800000000']) {
+      const response = await app.send('POST', '/api/login', { ...LOGIN, login });
+      answers.push([response.status, response.body.message]);
+    }
+    assert.equal(new Set(answers.map(String)).size, 1);
+    assert.equal(answers[0][0], 401);
   });
 
   it('keeps the login after the browser closes only when asked', async () => {
@@ -82,7 +130,7 @@ describe('Sign up and sign in', () => {
 
   it('gives every account its own book', async () => {
     await app.send('POST', '/api/customers', { name: 'Only for owner', stateCode: '27' });
-    await app.signUp({ username: 'second', email: 'second@example.com', password: 'another long one' });
+    await app.signUp(person('second@example.com', '+919800000002', 'another long one'));
     assert.deepEqual((await app.send('GET', '/api/customers')).body, []);
     await app.login(LOGIN);
     assert.equal((await app.send('GET', '/api/customers')).body.length, 1);
@@ -147,12 +195,12 @@ describe('Lock after wrong passwords', () => {
     assert.match((await app.send('POST', '/api/login', wrong)).body.message, /4 attempts left/);
   });
 
-  it('counts username and email together, but does not lock other accounts', async () => {
-    await app.signUp({ username: 'second', email: 'second@example.com', password: 'another long one' });
+  it('counts email and phone together, but does not lock other accounts', async () => {
+    await app.signUp(person('second@example.com', '+919800000002', 'another long one'));
     for (let i = 0; i < 3; i += 1) await app.send('POST', '/api/login', wrong);
-    for (let i = 0; i < 2; i += 1) await app.send('POST', '/api/login', { ...wrong, login: OWNER.email });
+    for (let i = 0; i < 2; i += 1) await app.send('POST', '/api/login', { ...wrong, login: OWNER.phone });
     assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 429);
-    assert.equal((await app.send('POST', '/api/login', { login: 'second', password: 'another long one' })).status, 202);
+    assert.equal((await app.send('POST', '/api/login', { login: 'second@example.com', password: 'another long one' })).status, 202);
   });
 
   it('cannot be passed by sending many attempts at once', async () => {
@@ -194,7 +242,7 @@ describe('Email codes', () => {
     assert.equal((await resend()).status, 200);
     assert.equal(app.mails.length, 2);
     if (app.lastCode() !== old) assert.equal((await confirm(old)).status, 400);
-    assert.equal((await confirm(app.lastCode())).status, 201);
+    assert.equal((await confirm(app.lastCode())).status, 202);
   });
 
   it('cannot flood one mailbox', async () => {
@@ -224,7 +272,11 @@ describe('An account from before emails were needed', () => {
   it('must confirm an address before it can open its book', async () => {
     assert.equal((await app.send('GET', '/api/invoices')).status, 403);
     assert.equal((await app.send('GET', '/api/backup')).status, 403);
-    const started = await app.send('POST', '/api/email', { email: OWNER.email });
+    // The account has no address on file, so the password alone cannot choose one.
+    const without = await app.send('POST', '/api/email', { email: OWNER.email, currentPassword: OWNER.password });
+    assert.ok(without.body.fields.recoveryCode);
+    const code = await app.accounts.setNewRecoveryCode((await app.accounts.db.get('SELECT id FROM users')).id);
+    const started = await app.send('POST', '/api/email', { email: OWNER.email, currentPassword: OWNER.password, recoveryCode: code });
     await app.send('POST', '/api/email/confirm', { challenge: started.body.challenge, code: app.lastCode() });
     assert.equal((await app.send('GET', '/api/invoices')).status, 200);
   });
@@ -237,10 +289,38 @@ describe('An account from before emails were needed', () => {
   });
 });
 
+describe('Name and phone number of an account', () => {
+  let app;
+  beforeEach(async () => {
+    app = await startApp();
+  });
+  afterEach(() => app.stop());
+
+  it('asks an older account for a name, keeps its data and never calls its saved number proved', async () => {
+    await app.signUp(OWNER);
+    assert.equal((await app.send('POST', '/api/customers', { name: 'Kept Ltd', stateCode: '27' })).status, 201);
+    await app.accounts.db.run('UPDATE users SET full_name = NULL, phone_verified_at = NULL, phone_verified_by = NULL');
+    assert.equal((await app.login(LOGIN)).status, 200);
+    const session = (await app.send('GET', '/api/session')).body;
+    assert.deepEqual([session.profileComplete, session.phoneVerified], [false, false]);
+    assert.equal((await app.send('GET', '/api/customers')).status, 403);
+    assert.equal((await app.send('POST', '/api/profile', { fullName: 'Old Owner' })).status, 204);
+    assert.equal((await app.send('GET', '/api/customers')).body[0].name, 'Kept Ltd');
+  });
+
+  it('never changes a phone number through the profile', async () => {
+    await app.signUp(OWNER);
+    assert.equal((await app.send('POST', '/api/profile', { fullName: 'Owner', phone: '+919800000007' })).status, 204);
+    assert.equal((await app.send('GET', '/api/session')).body.phone, OWNER.phone);
+  });
+});
+
 describe('Devices and account', () => {
   it('lists devices and signs the others out', async () => {
     const app = await startApp();
     await app.signUp(OWNER);
+    // A second device: it has no cookie of the first one.
+    app.signOutLocally();
     await app.login(LOGIN, { 'User-Agent': 'Phone' });
     const { body: devices } = await app.send('GET', '/api/sessions');
     assert.deepEqual([devices.length, devices[0].current, devices[0].userAgent], [2, true, 'Phone']);
@@ -278,7 +358,7 @@ describe('Forgotten password', () => {
     code = (await app.signUp(OWNER)).body.recoveryCode;
   });
   after(() => app.stop());
-  const recover = (recoveryCode) => app.send('POST', '/api/recover', { login: 'owner', recoveryCode, newPassword: 'a brand new password' });
+  const recover = (recoveryCode) => app.send('POST', '/api/recover', { login: OWNER.email, recoveryCode, newPassword: 'a brand new password' });
 
   it('refuses a wrong code', async () => assert.equal((await recover('AAAAA-AAAAA-AAAAA-AAAAA')).status, 401));
 
@@ -289,13 +369,13 @@ describe('Forgotten password', () => {
     assert.equal(response.status, 200);
     assert.notEqual(response.body.recoveryCode, code);
     assert.equal((await app.send('POST', '/api/login', LOGIN)).status, 401);
-    assert.equal((await app.send('POST', '/api/login', { login: 'owner', password: 'a brand new password' })).status, 202);
+    assert.equal((await app.send('POST', '/api/login', { login: OWNER.email, password: 'a brand new password' })).status, 202);
     assert.equal((await recover(code)).status, 401);
   });
 
   it('gives a new code in Settings only with the current password', async () => {
     assert.equal((await app.send('GET', '/api/items')).status, 401, 'a recovery code does not sign in');
-    await app.login({ login: 'owner', password: 'a brand new password' });
+    await app.login({ login: OWNER.email, password: 'a brand new password' });
     assert.ok((await app.send('POST', '/api/recovery-code', { currentPassword: 'x' })).body.fields.currentPassword);
     assert.equal((await app.send('POST', '/api/recovery-code', { currentPassword: 'a brand new password' })).status, 200);
   });
