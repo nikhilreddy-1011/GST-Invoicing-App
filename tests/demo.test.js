@@ -1,13 +1,18 @@
 // The public demo: mock SMS on a hosted server, real email codes, and data of its own.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, afterEach, describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Accounts } from '../server/accounts.js';
 import { loadConfig, ROOT } from '../server/config.js';
 import { claimDataDir, DEMO_MARKER } from '../server/demo.js';
 import { createSms } from '../server/sms.js';
 import { OWNER, startApp } from './helpers.js';
+import { database, fakeCloud, TOKEN_KEY } from './pool-helpers.js';
 
 const hosted = {
   RENDER: 'true',
@@ -16,7 +21,20 @@ const hosted = {
   APP_URL: 'https://demo.example.vercel.app',
   RESEND_API_KEY: 're_test',
   DEMO_MODE: 'true',
-  SMS_PROVIDER: 'mock',
+};
+/** What a working Turso service already has set. */
+const turso = {
+  DB_DRIVER: 'turso',
+  TURSO_DATABASE_URL: database('central').url,
+  TURSO_AUTH_TOKEN: database('central').token,
+  TURSO_TOKEN_KEY: TOKEN_KEY,
+  TURSO_JOURNAL_URL: database('journal').url,
+  TURSO_JOURNAL_TOKEN: database('journal').token,
+  RECOVERY_KEY: Buffer.alloc(32, 7).toString('base64'),
+  RECOVERY_EMAIL: 'owner@example.com',
+  SMS_PROVIDER: 'fast2sms',
+  FAST2SMS_API_KEY: 'k',
+  FAST2SMS_OTP_ID: 't',
 };
 // As Vercel and Render pass a visitor's request on.
 const PUBLIC = { 'X-Forwarded-For': '203.0.113.9', Origin: 'https://demo.example.vercel.app' };
@@ -33,7 +51,7 @@ describe('Demo mode settings', () => {
 
   it('refuses mock SMS on hosting without DEMO_MODE', () => {
     for (const DEMO_MODE of [undefined, 'false', '1', 'TRUE']) {
-      const env = { ...hosted, DEMO_MODE, DATA_DIR: '/var/data/gst-invoicing' };
+      const env = { ...hosted, SMS_PROVIDER: 'mock', DEMO_MODE, DATA_DIR: '/var/data/gst-invoicing' };
       assert.throws(() => loadConfig(env), /SMS_PROVIDER=mock/, String(DEMO_MODE));
     }
   });
@@ -45,19 +63,37 @@ describe('Demo mode settings', () => {
     assert.throws(() => loadConfig({ DEMO_MODE: 'true', SMS_PROVIDER: 'mock', ...local }), /DEMO_MODE/);
   });
 
-  it('refuses to mix with real services or real data', () => {
+  it('starts over a Turso and Fast2SMS setup, and reads none of it', () => {
+    for (const env of [turso, { DB_DRIVER: 'turso' }, { DB_DRIVER: 'postgres' }, { SMS_PROVIDER: 'other' }, { RECOVERY_KEY: 'short' }, { ADMIN_EMAIL: 'a@example.com' }]) {
+      const config = loadConfig({ ...hosted, ...env });
+      assert.deepEqual([config.turso, config.recovery, config.admin], [null, null, null], JSON.stringify(env));
+      assert.deepEqual(config.sms, { provider: 'mock', apiKey: null, otpId: null, demo: true });
+      assert.equal(config.dataDir, path.resolve(ROOT, 'data-demo'));
+    }
+  });
+
+  it('gives the Turso setup back when the demo is switched off', () => {
+    for (const DEMO_MODE of [undefined, 'false']) {
+      const config = loadConfig({ ...hosted, ...turso, DEMO_MODE });
+      assert.equal(config.demoMode, false);
+      assert.equal(config.turso.url, turso.TURSO_DATABASE_URL);
+      assert.equal(config.turso.journal.url, turso.TURSO_JOURNAL_URL);
+      assert.equal(config.recovery.email, turso.RECOVERY_EMAIL);
+      assert.equal(config.sms.provider, 'fast2sms');
+    }
+  });
+
+  it('refuses a folder that is, holds or sits inside real data', () => {
     for (const env of [
-      { SMS_PROVIDER: 'fast2sms' },
-      { SMS_PROVIDER: undefined },
-      { FAST2SMS_API_KEY: 'k' },
-      { FAST2SMS_OTP_ID: 't' },
-      { TURSO_DATABASE_URL: 'libsql://example.invalid' },
       { DEMO_DATA_DIR: 'data' },
       { DEMO_DATA_DIR: 'data/demo' },
       { DEMO_DATA_DIR: 'data-dev' },
+      { DEMO_DATA_DIR: '.' },
+      { DEMO_DATA_DIR: '..' },
       { DEMO_DATA_DIR: '/var/data/gst-invoicing', DATA_DIR: '/var/data/gst-invoicing' },
+      { DEMO_DATA_DIR: '/var/data', DATA_DIR: '/var/data/gst-invoicing' },
     ]) {
-      assert.throws(() => loadConfig({ ...hosted, ...env }), /DEMO/, JSON.stringify(env));
+      assert.throws(() => loadConfig({ ...hosted, ...env }), /DEMO_DATA_DIR/, JSON.stringify(env));
     }
   });
 
@@ -91,6 +127,103 @@ describe('Demo data stays apart', () => {
     assert.deepEqual(readdirSync(dir), ['accounts.db']);
     assert.equal(readFileSync(path.join(dir, 'accounts.db'), 'utf8'), 'real');
     claimDataDir(dir, false);
+  });
+});
+
+describe('The demo and Turso', () => {
+  const base = mkdtempSync(path.join(tmpdir(), 'gst-demo-turso-'));
+  const cloud = fakeCloud();
+  after(() => {
+    cloud.cleanUp();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  /** A stand-in for Turso that only counts who knocks. */
+  async function listener() {
+    const seen = { count: 0 };
+    const server = createServer((socket) => {
+      seen.count += 1;
+      socket.destroy();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { seen, server, url: `https://127.0.0.1:${server.address().port}` };
+  }
+
+  /** The real server in its own process, with only the variables given here. */
+  function serve(env) {
+    const system = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'TEMP', 'TMP'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])));
+    const child = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env: { ...system, ...env } });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    const until = async (done) => {
+      for (let i = 0; i < 300; i += 1) {
+        const found = done(output);
+        if (found) return found;
+        if (child.exitCode !== null) break;
+        await sleep(50);
+      }
+      return done(output) || assert.fail(`The server did not get there:\n${output}`);
+    };
+    const stop = async () => {
+      child.kill();
+      await exited;
+    };
+    return { until, stop };
+  }
+
+  const service = (url) => ({ ...hosted, ...turso, TURSO_DATABASE_URL: url, TURSO_JOURNAL_URL: url, PORT: '0' });
+
+  it('the real server starts in demo mode and never knocks at Turso', async () => {
+    const { seen, server, url } = await listener();
+    const running = serve({ ...service(url), DEMO_DATA_DIR: path.join(base, 'demo') });
+    try {
+      const port = await running.until((text) => /running at http:\/\/localhost:(\d+)/.exec(text)?.[1]);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/api/health`)).status, 200);
+      assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/session`)).json()).demoMode, true);
+      assert.equal(seen.count, 0);
+    } finally {
+      await running.stop();
+      server.close();
+    }
+  });
+
+  it('the same settings without DEMO_MODE do connect to Turso', async () => {
+    const { seen, server, url } = await listener();
+    const running = serve({ ...service(url), DEMO_MODE: 'false', DATA_DIR: path.join(base, 'normal') });
+    try {
+      await running.until(() => seen.count > 0);
+    } finally {
+      await running.stop();
+      server.close();
+    }
+  });
+
+  it('keeps the Turso accounts as they were, and finds them again afterwards', async () => {
+    const open = (config) =>
+      Accounts.open(config.dataDir, { turso: config.turso && { ...config.turso, journal: null, connect: cloud.connect }, recovery: null });
+    const env = { ...hosted, ...turso, DATA_DIR: path.join(base, 'cloud-files') };
+    const real = loadConfig({ ...env, DEMO_MODE: undefined });
+
+    let accounts = await open(real);
+    await accounts.db.run("INSERT INTO users (username, email, password_hash) VALUES ('real', 'real@example.com', 'x')");
+    await accounts.close();
+    const central = path.join(cloud.dir, 'central.db');
+    const before = readFileSync(central);
+    const connections = cloud.opened.length;
+
+    accounts = await open(loadConfig({ ...env, DEMO_DATA_DIR: path.join(base, 'demo-data') }));
+    assert.equal(await accounts.any(), false, 'the demo starts empty');
+    await accounts.db.run("INSERT INTO users (username, email, password_hash) VALUES ('visitor', 'v@example.com', 'x')");
+    await accounts.close();
+    assert.equal(cloud.opened.length, connections, 'no connection in demo mode');
+    assert.ok(readFileSync(central).equals(before), 'the Turso file is byte for byte the same');
+
+    accounts = await open(real);
+    assert.deepEqual((await accounts.db.all('SELECT username FROM users')).map((row) => row.username), ['real']);
+    await accounts.close();
+    assert.ok(cloud.opened.length > connections);
   });
 });
 
@@ -136,6 +269,15 @@ describe('Using the public demo', () => {
     assert.equal(verify.status, 200);
   });
 
+  const signIn = async (login) => {
+    await send('POST', '/api/logout');
+    app.signOutLocally();
+    const first = await send('POST', '/api/login', { login, password: OWNER.password });
+    assert.equal(first.status, 202, first.body?.message);
+    assert.equal(app.mails.at(-1).to, OWNER.email);
+    assert.equal((await send('POST', '/api/login/verify', { challenge: first.body.challenge, code: app.lastCode() })).status, 200);
+  };
+
   it('changes a phone number with 123456', async () => {
     await start();
     const { response } = await toPhoneStep();
@@ -143,6 +285,8 @@ describe('Using the public demo', () => {
     const change = await send('POST', '/api/phone', { phone: '9800000007', currentPassword: OWNER.password });
     assert.equal(change.body.delivery, 'demo');
     assert.equal((await send('POST', '/api/phone/verify', { challenge: change.body.challenge, code: '123456' })).status, 204);
+    await signIn('9800000007');
+    await signIn(OWNER.email);
   });
 
   it('keeps the limit on wrong codes', async () => {

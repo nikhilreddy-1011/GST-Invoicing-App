@@ -75,22 +75,22 @@ The server has an opt-in fix. Set `PROXY_SECRET` (at least 32 random characters)
 
 ## Public demo
 
-For showing the app to reviewers, never for real work. Use a service that holds no real data. On Render set:
+For showing the app to reviewers, never for real work. On a service that already works, add one variable and redeploy:
 
 | Variable | Value |
 |---|---|
 | `DEMO_MODE` | `true` |
-| `SMS_PROVIDER` | `mock` |
-| `NODE_ENV`, `TRUST_PROXY` | `production`, `true` |
-| `APP_URL` | the Vercel address |
-| `RESEND_API_KEY`, `MAIL_DOMAIN` | your key and your verified domain |
 
-Remove `DB_DRIVER`, every `TURSO_` variable, both `FAST2SMS_` variables, `DATA_DIR` and `LOCAL_TEST_MODE`. The server refuses to start with the Turso, Fast2SMS or local test settings.
+`APP_URL`, `RESEND_API_KEY`, `MAIL_DOMAIN`, `NODE_ENV` and `TRUST_PROXY` stay as they are. Email codes are real, so Resend must be set up with a verified domain.
+
+While the demo is on, the app does not read `DB_DRIVER`, the `TURSO_`, `ADMIN_` and `FAST2SMS_` variables, `RECOVERY_KEY`, `RECOVERY_EMAIL`, `SMS_PROVIDER` or `DATA_DIR`. Leave them in place. It opens no connection to Turso. `LOCAL_TEST_MODE` must not be set, or the server refuses to start.
 
 - The phone code is always `123456` and no SMS is sent, so a verified number proves nothing. The email code is real.
 - Data is kept in `data-demo` on the service itself. A free service loses it at every deploy, restart or sleep.
-- Without a verified domain, Resend delivers only to your own address, so reviewers cannot sign up.
+- **Accounts in your real database cannot sign in while the demo is on.** Reviewers sign up for new accounts. With `ALLOW_SIGN_UP=false` they cannot.
 - Limits stay on: 5 tries per code, 5 SMS codes an hour per number and per account, 60 per connection, `SMS_DAILY_LIMIT` (100) a day, and 30 emails an hour per connection.
+
+To go back, remove `DEMO_MODE` and redeploy. The app connects to the database in your settings again.
 
 ## Move your local data to Render
 
