@@ -66,7 +66,7 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
           {request.delivery === 'terminal' && 'Email is not set up, so the code is in the terminal where the app runs. It is for '}
           {development && !sms && 'No email is sent in development mode. Signing in as '}
           {development && sms && 'No SMS is sent in test mode. Verifying '}
-          {demo && 'Demo mode: no SMS is sent. Verifying '}
+          {demo && 'Verifying '}
           <strong>{sms ? request.phone : email}</strong>.
         </span>
       </p>
@@ -87,8 +87,8 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
           confirm.clearErrors(['code']);
         }}
       />
+      {demo && <p className="otp-helper">Use OTP <span className="otp-helper-code">123456</span> to verify phone number. SMS OTP delivery is coming soon. No actual SMS will be sent.</p>}
       {development && <p className="otp-note">Development Mode: Use OTP 123456 for testing.</p>}
-      {demo && <p className="otp-note">Use OTP 123456.</p>}
       {fields.code && (
         <p className="field-error otp-error" role="alert">
           {fields.code}
@@ -100,7 +100,7 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
         <p className="otp-success" role="status">
           <CircleCheck aria-hidden="true" />
           {development && 'The test code is ready again.'}
-          {demo && 'The demo code is still 123456.'}
+          {demo && 'The code is still 123456.'}
           {!development && !demo && (sms ? 'The SMS was sent again.' : 'A new code was sent. The old one no longer works.')}
         </p>
       )}

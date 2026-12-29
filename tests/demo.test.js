@@ -275,6 +275,7 @@ describe('Using the public demo', () => {
     const first = await send('POST', '/api/login', { login, password: OWNER.password });
     assert.equal(first.status, 202, first.body?.message);
     assert.equal(app.mails.at(-1).to, OWNER.email);
+    assert.equal(first.body.delivery, 'email', 'an email step is never marked as demo');
     assert.equal((await send('POST', '/api/login/verify', { challenge: first.body.challenge, code: app.lastCode() })).status, 200);
   };
 
