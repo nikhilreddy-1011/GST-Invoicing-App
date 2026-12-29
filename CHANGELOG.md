@@ -2,6 +2,7 @@
 
 ## Unreleased (security fixes, not yet deployed)
 
+- `DEMO_MODE=true` for a public demonstration: mock SMS with `123456` on a hosted server, real email codes, data in a folder of its own, and a notice on screen.
 - A business database is held only after the email code is right, and released when the SMS cannot be sent or checked.
 - Test codes need `LOCAL_TEST_MODE=true` as well as `NODE_ENV=development`, and are refused on any sign of hosting.
 - An older account needs its recovery code to get an email address it did not have. `npm run set-email` is for those without one.

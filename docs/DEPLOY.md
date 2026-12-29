@@ -73,6 +73,25 @@ Requests go through Vercel and Render's own proxy before they reach the app. Wit
 
 The server has an opt-in fix. Set `PROXY_SECRET` (at least 32 random characters) on Render and make Vercel send the same value as the `x-proxy-secret` header. Only then is the visitor's address taken from `X-Forwarded-For`. Vercel cannot add a secret header with `rewrites`; it needs a [request header transform](https://vercel.com/docs/routing/rewrites) in `routes`, which replaces the `rewrites` and `headers` blocks of `vercel.json`. **That change has not been made or tested.** Try it on a preview deployment first. To see which address the app uses, set `LOG_CLIENT_IP=true` for a short time.
 
+## Public demo
+
+For showing the app to reviewers, never for real work. Use a service that holds no real data. On Render set:
+
+| Variable | Value |
+|---|---|
+| `DEMO_MODE` | `true` |
+| `SMS_PROVIDER` | `mock` |
+| `NODE_ENV`, `TRUST_PROXY` | `production`, `true` |
+| `APP_URL` | the Vercel address |
+| `RESEND_API_KEY`, `MAIL_DOMAIN` | your key and your verified domain |
+
+Remove `DB_DRIVER`, every `TURSO_` variable, both `FAST2SMS_` variables, `DATA_DIR` and `LOCAL_TEST_MODE`. The server refuses to start with the Turso, Fast2SMS or local test settings.
+
+- The phone code is always `123456` and no SMS is sent, so a verified number proves nothing. The email code is real.
+- Data is kept in `data-demo` on the service itself. A free service loses it at every deploy, restart or sleep.
+- Without a verified domain, Resend delivers only to your own address, so reviewers cannot sign up.
+- Limits stay on: 5 tries per code, 5 SMS codes an hour per number and per account, 60 per connection, `SMS_DAILY_LIMIT` (100) a day, and 30 emails an hour per connection.
+
 ## Move your local data to Render
 
 This copies every account and record. Do it before anyone signs up online, or their accounts stay behind in the old folder.
