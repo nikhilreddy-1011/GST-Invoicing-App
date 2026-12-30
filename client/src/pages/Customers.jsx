@@ -7,17 +7,20 @@ import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
 import { Empty, FilterBar, Loaded, Money, PageHeader } from '../components/display.jsx';
-import { FormActions, FormError, StateField, TextField } from '../components/forms.jsx';
-import { gstinProblem, isStateCode, stateName } from '../../../shared/gst.js';
+import { DeleteDialog } from '../components/DeleteDialog.jsx';
+import { FormActions, FormError, SelectField, StateField, TextField } from '../components/forms.jsx';
+import { gstinProblem, isStateCode, stateName, STATES } from '../../../shared/gst.js';
+import { isOverseasOrSez, SUPPLY_LOCATIONS, UNSUPPORTED } from '../../../shared/support.js';
 
-const EMPTY = { name: '', gstin: '', stateCode: '', address: '', city: '', pincode: '', phone: '', email: '' };
+const EMPTY = { name: '', gstin: '', stateCode: '', address: '', city: '', pincode: '', phone: '', email: '', supplyLocation: '' };
 
 export function CustomersPage() {
   useTitle('Customers');
   const toast = useToast();
-  const { filters, setFilter, clear, active } = useFilters(['q', 'archived']);
-  const list = useLoad(`/customers${query({ q: filters.q, archived: filters.archived })}`);
+  const { filters, setFilter, clear, active } = useFilters(['q', 'state', 'registration', 'archived']);
+  const list = useLoad(`/customers${query({ q: filters.q, state: filters.state, registration: filters.registration, archived: filters.archived })}`);
   const [editing, setEditing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const archive = useAction(async (customer) => {
     await api.post(`/customers/${customer.id}/${customer.archived ? 'restore' : 'archive'}`);
     toast(customer.archived ? `${customer.name} restored.` : `${customer.name} archived.`);
@@ -33,6 +36,25 @@ export function CustomersPage() {
         </button>
       </PageHeader>
       <FilterBar {...{ filters, setFilter, clear, active }} searchLabel="Name, GSTIN, phone or city" dates={false}>
+        <label>
+          <span>State</span>
+          <select value={filters.state} onChange={(event) => setFilter('state', event.target.value)}>
+            <option value="">All states</option>
+            {STATES.map(({ code, name }) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Registration</span>
+          <select value={filters.registration} onChange={(event) => setFilter('registration', event.target.value)}>
+            <option value="">All customers</option>
+            <option value="registered">With GSTIN</option>
+            <option value="unregistered">Without GSTIN</option>
+          </select>
+        </label>
         <label className="check">
           <input type="checkbox" checked={filters.archived === '1'} onChange={(event) => setFilter('archived', event.target.checked ? '1' : '')} />
           <span>Show archived</span>
@@ -85,6 +107,9 @@ export function CustomersPage() {
                         >
                           {customer.archived ? 'Restore' : 'Archive'}
                         </button>
+                        <button type="button" className="link" aria-label={`Delete ${customer.name}`} onClick={() => setDeleting(customer)}>
+                          Delete
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -95,6 +120,19 @@ export function CustomersPage() {
         }
       </Loaded>
       <AnimatePresence>
+        {deleting && (
+          <DeleteDialog
+            key="delete"
+            path={`/customers/${deleting.id}`}
+            name={deleting.name}
+            explanation="Only a customer with no invoices or quotations can be deleted."
+            onClose={() => setDeleting(null)}
+            onDone={() => {
+              setDeleting(null);
+              list.reload();
+            }}
+          />
+        )}
         {editing && (
           <Dialog title={editing.id ? 'Edit customer' : 'Add customer'} onClose={() => setEditing(null)}>
             <CustomerForm
@@ -153,6 +191,20 @@ export function CustomerForm({ customer = EMPTY, onClose, onSaved }) {
           hint="Leave empty for a customer who is not registered."
         />
         <StateField label="State" value={form.stateCode} onChange={(stateCode) => change({ stateCode })} error={fields.stateCode} />
+        <SelectField
+          label="Where they are"
+          value={form.supplyLocation}
+          onChange={(supplyLocation) => change({ supplyLocation })}
+          error={fields.supplyLocation}
+          hint={isOverseasOrSez(form.supplyLocation) ? UNSUPPORTED.exportSez : 'Needed before you can make an invoice or a quotation.'}
+        >
+          <option value="">Choose</option>
+          {SUPPLY_LOCATIONS.map(({ code, name }) => (
+            <option key={code} value={code}>
+              {name}
+            </option>
+          ))}
+        </SelectField>
         <TextField
           label="Address"
           className="span-2"

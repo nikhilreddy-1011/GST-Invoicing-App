@@ -1,13 +1,9 @@
-// The two ways to prove a phone number. Fast2SMS makes, sends and checks real codes. The mock
-// sends nothing and accepts one fixed code, only for a browser on the developer's own computer.
-// Which one is used is chosen with SMS_PROVIDER, never guessed from the keys that are set.
+// Proving a phone number with Fast2SMS, which makes, sends and checks the codes. It is switched on
+// with SMS_PROVIDER=fast2sms, never guessed from the keys that are set.
 import { AppError } from './errors.js';
-import { isLocalRequest } from './localRequest.js';
 import { silentLogger } from './logger.js';
 
 export const SMS_MINUTES = 5;
-/** Only for SMS_PROVIDER=mock. */
-export const MOCK_SMS_CODE = '123456';
 
 const BASE = 'https://www.fast2sms.com/dev/otp';
 const TIMEOUT_MS = 10_000;
@@ -32,27 +28,6 @@ export const noSms = {
     throw notConfigured();
   },
 };
-
-function mockSms() {
-  const assertReady = (req) => {
-    if (!isLocalRequest(req)) throw new AppError(403, 'Test SMS codes work only in a browser on the computer that runs the app.');
-  };
-  return {
-    name: 'mock',
-    delivery: 'development',
-    assertReady,
-    async send(_phone, req) {
-      assertReady(req);
-    },
-    async resend(_phone, req) {
-      assertReady(req);
-    },
-    async verify(_phone, code, req) {
-      assertReady(req);
-      return code === MOCK_SMS_CODE ? 'ok' : 'wrong';
-    },
-  };
-}
 
 function fast2Sms({ apiKey, otpId }, { fetch, logger }) {
   const assertReady = () => {
@@ -108,26 +83,6 @@ function fast2Sms({ apiKey, otpId }, { fetch, logger }) {
   };
 }
 
-/**
- * The public demo: the mock for any visitor. It keeps the name `mock`, so that a number proved
- * here counts for nothing once the app uses Fast2SMS.
- */
-function demoSms() {
-  return {
-    name: 'mock',
-    demo: true,
-    delivery: 'demo',
-    assertReady() {},
-    async send() {},
-    async resend() {},
-    async verify(_phone, code) {
-      return code === MOCK_SMS_CODE ? 'ok' : 'wrong';
-    },
-  };
-}
-
-export function createSms({ provider, apiKey, otpId, demo } = {}, { fetch = globalThis.fetch, logger = silentLogger } = {}) {
-  if (provider === 'mock') return demo ? demoSms() : mockSms();
-  if (provider === 'fast2sms') return fast2Sms({ apiKey, otpId }, { fetch, logger });
-  return noSms;
+export function createSms({ provider, apiKey, otpId } = {}, { fetch = globalThis.fetch, logger = silentLogger } = {}) {
+  return provider === 'fast2sms' ? fast2Sms({ apiKey, otpId }, { fetch, logger }) : noSms;
 }

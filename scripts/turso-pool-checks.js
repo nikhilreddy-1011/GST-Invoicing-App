@@ -6,7 +6,7 @@ import { mustNotOpen, mustOpen, registerSlot, sameDatabase } from '../server/boo
 import { DROP_BOOK, unknownObjects, userObjects } from '../server/books/remote.js';
 import { redact } from '../server/books/secrets.js';
 import { SqliteDatabase } from '../server/db/sqlite.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { todayInIndia } from '../shared/dates.js';
 
 const MARKER = 'gst_pool_check';

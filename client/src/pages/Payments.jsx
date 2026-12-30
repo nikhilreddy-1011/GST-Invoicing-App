@@ -6,7 +6,7 @@ import { formatDate } from '../../../shared/dates.js';
 
 export function PaymentsPage() {
   useTitle('Payments');
-  const { filters, setFilter, clear, active } = useFilters(['q', 'from', 'to']);
+  const { filters, setFilter, clear, active } = useFilters(['q', 'from', 'to', 'fy']);
   const list = useLoad(`/payments${query(filters)}`);
 
   return (
@@ -33,6 +33,7 @@ export function PaymentsPage() {
                       <th>Received by</th>
                       <th>Reference</th>
                       <th className="num">Amount</th>
+                      <th>Receipt</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -48,6 +49,11 @@ export function PaymentsPage() {
                         <td className="num">
                           <Money value={payment.amount} />
                         </td>
+                        <td>
+                          <a href={`/api/payments/${payment.id}/receipt`} target="_blank" rel="noreferrer">
+                            Open
+                          </a>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -59,6 +65,7 @@ export function PaymentsPage() {
                       <td className="num">
                         <Money value={data.total} />
                       </td>
+                      <td />
                     </tr>
                   </tfoot>
                 </table>

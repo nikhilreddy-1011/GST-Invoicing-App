@@ -12,7 +12,7 @@ import { seal } from '../server/books/secrets.js';
 import { hashPassword } from '../server/passwords.js';
 import { withRequest } from '../server/recovery/numbering.js';
 import { createInvoice } from '../server/services/invoices.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { invoiceSchema, parse } from '../server/validation.js';
 
 const TODAY = '2026-12-29';
@@ -130,6 +130,7 @@ export async function runLostCheck({ connect, central, journal, books, dir, log 
       invoiceDate: TODAY,
       dueDate: TODAY,
       placeOfSupply: '27',
+    reverseCharge: 'no',
       lines: [
         {
           itemId: null,

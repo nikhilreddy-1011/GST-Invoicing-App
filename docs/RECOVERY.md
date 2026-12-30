@@ -98,6 +98,66 @@ recovery status                       free databases, and databases that were se
 
 While one business is being copied it cannot be changed. People see "A backup is running".
 
+## Before an upgrade, and how to go back
+
+A new database version cannot be opened by an older release. The older release refuses it, on purpose.
+Its ordinary restore refuses it too, because it opens the current database first. A Turso database gets
+**no automatic copy** before it is upgraded. Local files do, in the `before-migration` folder.
+
+**Before deploying**
+
+1. Stop the app, so that nothing is saved after the backup.
+2. Make a set with the release that is running now: `recovery backup --out <folder>`. Go on only if
+   the last line says `Complete:`. Keep that folder unchanged.
+3. For each business, rehearse on a copy. Download its `.db` from Settings before stopping the app, then
+   run `node scripts/upgrade-check.js --downloaded-backup <file>` with the new release. Go on only if
+   it says `PASS`. It needs a version 5 backup and fails for any other. It reads your file and works on
+   a temporary copy.
+
+   The app leaves its version table out of the backups it makes, and `--downloaded-backup` allows for
+   that. Without the option the file must have the table, with version 5 recorded in it. Use that for a
+   copy of a database file, such as one in the `before-migration` folder. With the option, a table that
+   is present must still record version 5.
+4. Keep at least one spare database free for each business you may have to roll back (`recovery status`).
+5. Note the commit that is running now. That is the release you go back to.
+
+**To go back**
+
+**Line endings: check out the old release with `git clone -c core.autocrlf=false`.** This release reads
+Windows and Linux line endings in a backup's structure as the same. Older releases do not, and
+`rollback-book.js` uses the old release's own check. Without that setting, a Windows checkout of an old
+release refuses a backup made on a Linux server (such as Render) as "changed outside the app".
+
+1. Stop **every** running instance of the app, and keep it stopped until step 5.
+2. Check out the old commit, and copy `scripts/rollback-book.js` from the new release into its `scripts` folder.
+3. For each business that was upgraded:
+   `node --env-file=<settings> scripts/rollback-book.js --user <name> --file <folder>\<set>\<book file>`
+4. For each of them, start new number series: `recovery declare --user <name> --reason "rollback"`.
+5. Deploy the old commit.
+
+**If a rollback stops part way**, run the same command again. After a crash or a closed window, the
+business stays held for up to 10 minutes: wait and try again. Do not delete or edit any database by hand.
+
+- Stopped before the switch: the upgraded database is still in use. The next run empties the unfinished
+  copy and starts again. A copy that cannot be proved to be this business's is set aside, not emptied.
+- Stopped after the switch: the next run says `alreadyDone` and only tidies its record.
+- "It is not known whether the switch happened": nothing was removed. Run it again when the central
+  database answers.
+- A replaced database from an earlier restore is never touched. The tool stops and says so.
+
+While it runs, the business's database refuses writes, also from an app left running elsewhere, and the
+upgraded database stays refusing them for up to 10 minutes after the switch. That does not make a running
+app safe: it can still delete an account, or clear away the unfinished copy, which makes the rollback fail.
+
+The tool works on an unencrypted copy in a `gst-rollback-...` folder in the temporary folder, and removes
+it when it ends. After a crash or a power cut, delete any such folder yourself.
+
+Everything saved after the backup is **not** in the restored data. The upgraded database is set aside and
+never emptied, so those entries can still be read from it and typed in again. With local files, put the
+copy from `before-migration` back instead, with the app stopped.
+
+This was rehearsed on local files that stand in for Turso. It has not been run against Turso Cloud.
+
 ## Restore one business
 
 The owner can upload a downloaded `.db` file in **Settings**. With Turso this needs one empty database
@@ -113,6 +173,13 @@ node --env-file=<settings> scripts/recovery.js restore-book --user <name> --file
 Everything entered after the backup is gone from the restored book. Numbers used since then are not
 given out again, and the monthly summary counts them as "Numbers not used". If any of those documents
 had reached a customer, enter them again from the copy that was sent.
+
+The app carries the numbers over from the book that is being replaced. When that book cannot vouch for
+the backup (a new computer, a new account, another book, or a backup newer than the data in use),
+nothing is restored until you give the last number issued in each series: the screen asks for it, and
+this tool takes it as `--last invoice:26-27:42,credit_note:26-27:3`. A higher number is safe. A lower
+one can repeat a number. The app cannot notice a data folder or database file that was replaced by
+hand, so always restore through the app or this tool.
 
 If the server stops during a restore, the old data stays in use. The unfinished copy is removed at the
 next start.
@@ -135,7 +202,7 @@ What it does, in this order:
 
 1. Opens the file with `RECOVERY_KEY`, and checks that it belongs to this account, that the account was
    not deleted, that the file's structure is one this version knows, and that the safety journal agrees
-   with its invoice, credit note and quotation numbers.
+   with its invoice, credit note, debit note and quotation numbers.
 2. Looks at the current database. If it works, nothing is changed.
 3. Puts the business in recovery: its owner cannot open it until the restore is finished.
 4. Loads the backup into an empty database and compares every value with the file.
@@ -215,7 +282,7 @@ When numbers may have been lost (journal restored to an earlier time, or `verify
 recovery declare --user <name> --reason "<what happened>"
 ```
 
-Invoices then start with `R-01/`, credit notes with `C-01/`, quotations with `Q-01/`. The next time it
+Invoices then start with `R-01/`, credit notes with `C-01/`, debit notes with `D-01/`, quotations with `Q-01/`. The next time it
 is `R-02`, and so on. If the journal lost history and you know a later series was already used on a
 document, add `--at-least 3` (a number higher than that series).
 
@@ -227,7 +294,7 @@ left. Restores need one free database. Add more with `scripts/add-database-slots
 ## Limits
 
 - A backup pauses changes for that business. It was measured at 5,000 invoices only.
-- Each new invoice, credit note or quotation also writes to the journal, which makes saving slower.
+- Each new invoice, credit note, debit note or quotation also writes to the journal, which makes saving slower.
   Saves for the same business happen one after another.
 - With Turso, a lost business database can be restored only from a backup set, so what was entered
   after the last set is gone.
@@ -253,7 +320,7 @@ left. Restores need one free database. Add more with `scripts/add-database-slots
 
 ## Sending a save again
 
-New invoices, credit notes, quotations and payments carry a request key. The server remembers the
+New invoices, credit notes, debit notes, quotations, payments and refunds carry a request key. The server remembers the
 key with the saved record, so the same form sent again, also after a restart, records nothing new.
 The screen keeps the key until the save is confirmed. Closing the browser tab forgets it: after that,
 check the list before entering the document or payment again. Editing or removing a record has no key.

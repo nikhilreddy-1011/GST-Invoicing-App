@@ -22,7 +22,8 @@ const HELP = `Commands:
   check --file <file.gstbk>             open one backup file and describe it
   restore-journal --file <journal.gstbk>    into an empty journal database
   restore-central --file <central.gstbk>    into an empty central database
-  restore-book --user <name> --file <book.gstbk>
+  restore-book --user <name> --file <book.gstbk> [--last invoice:26-27:42,...]
+                                        --last: the last numbers issued, asked for when they cannot be worked out
   restore-lost --user <name> --file <book.gstbk> [--original-is-gone]
                                         when the business database is empty, damaged or gone
   restore-copy --user <name>            from a point-in-time copy, address in COPY_URL and COPY_TOKEN
@@ -48,6 +49,7 @@ async function main() {
       file: { type: 'string' },
       user: { type: 'string' },
       reason: { type: 'string' },
+      last: { type: 'string' },
       since: { type: 'string' },
       'at-least': { type: 'string', default: '1' },
       'original-is-gone': { type: 'boolean', default: false },
@@ -79,6 +81,12 @@ async function main() {
     if (!config.recovery) throw new Error('Set RECOVERY_KEY.');
     return config.recovery.key;
   };
+  // --last invoice:26-27:42,credit_note:26-27:0
+  const issued = values.last?.split(',').map((part) => {
+    const match = /^(invoice|credit_note|debit_note):(\d{2}-\d{2}):(\d{1,5})$/.exec(part.trim());
+    if (!match) throw new Error(`--last: "${part}" is not like invoice:26-27:42.`);
+    return { document: match[1], fy: match[2], last: Number(match[3]) };
+  });
   const describe = ({ scope, account, createdAt }) => `${scope}${account ? ` ${account}` : ''}, made ${createdAt}`;
 
   if (command === 'list') return console.log(listSets(need('out')).join('\n') || 'No complete sets.');
@@ -131,7 +139,7 @@ async function main() {
       const copy = path.join(tmpdir(), `gst-restore-${process.pid}.db`);
       writeFileSync(copy, content, { mode: 0o600 });
       try {
-        await (await accounts.book(id)).restore(copy);
+        await (await accounts.book(id)).restore(copy, { issued });
         await accounts.noteSecurity(id, 'backup restored');
       } finally {
         rmSync(copy, { force: true });
@@ -186,6 +194,10 @@ async function main() {
 
 main().catch((error) => {
   console.error(scrub(error.message));
+  if (error.numbering) {
+    console.error('Raise any number below that was passed after the backup was made, then run the command again with:');
+    console.error(`  --last ${error.numbering.map((row) => `${row.document}:${row.fy}:${row.minimum}`).join(',')}`);
+  }
   if (failureLog) {
     try {
       mkdirSync(failureLog, { recursive: true });

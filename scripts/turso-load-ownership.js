@@ -1,7 +1,7 @@
 // What a load check left in its business database, and whether all of it is provably its own.
 // Reading changes nothing. Removing happens only when every part matches what the check makes.
 import { DROP_BOOK, userObjects } from '../server/books/remote.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { openBook } from '../server/store.js';
 
 const MARKER_SQL = 'CREATE TABLE load_marker (run TEXT NOT NULL) STRICT';

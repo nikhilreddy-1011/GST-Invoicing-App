@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { userObjects } from '../server/books/remote.js';
 import { Database } from '../server/db/database.js';
 import { TursoDatabase } from '../server/db/turso.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from '../scripts/fixtures/sample-book.js';
 import { openBook } from '../server/store.js';
 import { runLoadCheck } from '../scripts/turso-load-checks.js';
 import { inspectLoadDatabase, removeLoadDatabase } from '../scripts/turso-load-ownership.js';

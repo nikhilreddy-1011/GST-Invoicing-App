@@ -10,7 +10,7 @@ import { formatDate } from '../../../shared/dates.js';
 
 export function QuotationsPage() {
   useTitle('Quotations');
-  const { filters, setFilter, clear, active } = useFilters(['q', 'status', 'from', 'to']);
+  const { filters, setFilter, clear, active } = useFilters(['q', 'status', 'from', 'to', 'fy']);
   const list = useLoad(`/quotations${query(filters)}`);
 
   return (

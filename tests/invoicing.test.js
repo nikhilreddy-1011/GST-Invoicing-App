@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { line, startReadyApp, TODAY, startApp, LOGIN } from './helpers.js';
+import { CONFIRMED, line, startReadyApp, TODAY, startApp, LOGIN } from './helpers.js';
 
 describe('Invoices', () => {
   let app;
@@ -231,7 +231,7 @@ describe('Payments and credit notes', () => {
   });
 
   it('refuses a credit note after the 30 November deadline', async () => {
-    const { body: invoice } = await app.invoice(app.local, [line()], '2025-03-31');
+    const { body: invoice } = await app.invoice(app.local, [line(CONFIRMED)], '2025-03-31');
     assert.equal((await credit(invoice, 500, '2025-11-30')).status, 201);
     assert.ok((await credit(invoice, 500, '2025-12-01')).body.fields.noteDate);
   });

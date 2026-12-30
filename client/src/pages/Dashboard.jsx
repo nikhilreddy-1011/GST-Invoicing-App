@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { AlertTriangle, CalendarRange, CircleCheck, IndianRupee, Plus, TrendingUp, Wallet } from 'lucide-react';
-import { useLoad, useTitle } from '../hooks.js';
+import { useFilters, useLoad, useTitle } from '../hooks.js';
+import { query } from '../api.js';
 import { GROUP, GROUP_ITEM } from '../motion.js';
 import { CountUp } from '../components/CountUp.jsx';
 import { Empty, Loaded, Money, PageHeader, StateTag } from '../components/display.jsx';
@@ -11,7 +12,8 @@ import { formatRupees } from '../../../shared/money.js';
 
 export function DashboardPage() {
   useTitle('Dashboard');
-  const dashboard = useLoad('/dashboard');
+  const { filters, setFilter } = useFilters(['from', 'to']);
+  const dashboard = useLoad(`/dashboard${query({ from: filters.from, to: filters.to })}`);
   return (
     <>
       <PageHeader title="Dashboard">
@@ -20,7 +22,9 @@ export function DashboardPage() {
           New invoice
         </Link>
       </PageHeader>
-      <Loaded state={dashboard}>{(data) => (data.recentInvoices.length ? <Figures data={data} /> : <FirstSteps />)}</Loaded>
+      <Loaded state={dashboard}>
+        {(data) => (data.recentInvoices.length ? <Figures data={data} filters={filters} setFilter={setFilter} /> : <FirstSteps />)}
+      </Loaded>
     </>
   );
 }
@@ -46,10 +50,43 @@ function FirstSteps() {
   );
 }
 
-function Figures({ data }) {
+/** Paid and unpaid invoices between two dates. Without dates it covers this financial year. */
+function PeriodFigures({ period, filters, setFilter }) {
+  return (
+    <motion.section className="card span-4" variants={GROUP_ITEM}>
+      <h2>Invoices by date</h2>
+      <div className="filters">
+        <label>
+          <span>From</span>
+          <input type="date" value={filters.from || period.from} max={filters.to || period.to} onChange={(event) => setFilter('from', event.target.value)} />
+        </label>
+        <label>
+          <span>To</span>
+          <input type="date" value={filters.to || period.to} min={filters.from || period.from} onChange={(event) => setFilter('to', event.target.value)} />
+        </label>
+      </div>
+      <dl className="totals wide">
+        <div>
+          <dt>Sales before GST, after notes</dt>
+          <dd>{formatRupees(period.sales)}</dd>
+        </div>
+        <div>
+          <dt>Paid invoices ({period.paidCount})</dt>
+          <dd>{formatRupees(period.paidTotal)}</dd>
+        </div>
+        <div>
+          <dt>Unpaid and part-paid invoices ({period.unpaidCount})</dt>
+          <dd>{formatRupees(period.unpaidTotal)}</dd>
+        </div>
+      </dl>
+    </motion.section>
+  );
+}
+
+function Figures({ data, filters, setFilter }) {
   return (
     <motion.div className="dashboard" variants={GROUP} initial="initial" animate="animate">
-      <Figure label={`Sales in ${formatMonth(data.today.slice(0, 7))}`} value={data.salesThisMonth} Icon={TrendingUp} note="Before GST, after credit notes" />
+      <Figure label={`Sales in ${formatMonth(data.today.slice(0, 7))}`} value={data.salesThisMonth} Icon={TrendingUp} note="Before GST, after credit and debit notes" />
       <Figure label="Sales this financial year" value={data.salesThisYear} Icon={CalendarRange} note={`Since ${formatDate(data.yearStart)}`} />
       <Figure label="Received this month" value={data.receivedThisMonth} Icon={Wallet} note={<Link to="/payments">See payments</Link>} />
       <Figure
@@ -69,12 +106,14 @@ function Figures({ data }) {
         }
       />
 
+      <PeriodFigures period={data.period} filters={filters} setFilter={setFilter} />
+
       <motion.section className="card span-2" variants={GROUP_ITEM}>
         <h2>Sales in the last six months</h2>
         <SalesChart trend={data.trend} />
       </motion.section>
       <motion.section className="card span-2" variants={GROUP_ITEM}>
-        <h2>Top customers this year</h2>
+        <h2>Top customers in these dates</h2>
         <TopCustomers customers={data.topCustomers} />
       </motion.section>
 

@@ -10,7 +10,7 @@ import path from 'node:path';
 import { Accounts } from '../server/accounts.js';
 import { ROOT } from '../server/config.js';
 import { readBackup } from '../server/backup/sets.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { todayInIndia } from '../shared/dates.js';
 
 const windows = process.platform === 'win32';
@@ -138,7 +138,15 @@ try {
       ensure(run.code === 0, run.text);
     }
     // Each file names its account, so the other account's file is refused.
-    const restored = files.map((name) => recovery(['restore-book', '--user', 'drill-one', '--file', path.join(set, name)], { data: fresh }));
+    // An empty folder cannot know which numbers were used after the backup, so the tool asks first.
+    const restored = files.map((name) => {
+      const args = ['restore-book', '--user', 'drill-one', '--file', path.join(set, name)];
+      const asked = recovery(args, { data: fresh });
+      const last = /--last (\S+)/.exec(asked.text)?.[1];
+      if (!last) return asked;
+      ensure(asked.code !== 0, 'A restore without the last numbers was accepted.');
+      return recovery([...args, '--last', last], { data: fresh });
+    });
     ensure(restored.filter((run) => run.code === 0).length === 1, restored.map((run) => run.text).join(' '));
     const after = await counts(fresh, 'drill-one');
     ensure(after === before, `Before: ${before}. After: ${after}.`);

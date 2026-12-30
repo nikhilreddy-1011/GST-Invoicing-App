@@ -5,6 +5,7 @@ import {
   ChartNoAxesCombined,
   FileMinus,
   FilePen,
+  FilePlus,
   FileText,
   Landmark,
   LayoutDashboard,
@@ -38,6 +39,8 @@ const ReportsPage = page(() => import('./pages/Reports.jsx'), 'ReportsPage');
 const InvoicePage = page(() => import('./pages/Invoice.jsx'), 'InvoicePage');
 const CreditNotePage = page(() => import('./pages/CreditNotes.jsx'), 'CreditNotePage');
 const CreditNotesPage = page(() => import('./pages/CreditNotes.jsx'), 'CreditNotesPage');
+const DebitNotePage = page(() => import('./pages/CreditNotes.jsx'), 'DebitNotePage');
+const DebitNotesPage = page(() => import('./pages/CreditNotes.jsx'), 'DebitNotesPage');
 const PaymentsPage = page(() => import('./pages/Payments.jsx'), 'PaymentsPage');
 const CustomersPage = page(() => import('./pages/Customers.jsx'), 'CustomersPage');
 const ItemsPage = page(() => import('./pages/Items.jsx'), 'ItemsPage');
@@ -49,6 +52,7 @@ const MENU = [
   { to: '/invoices', label: 'Invoices', Icon: FileText },
   { to: '/quotations', label: 'Quotations', Icon: FilePen },
   { to: '/credit-notes', label: 'Credit notes', Icon: FileMinus },
+  { to: '/debit-notes', label: 'Debit notes', Icon: FilePlus },
   { to: '/payments', label: 'Payments', Icon: Wallet },
   { to: '/customers', label: 'Customers', Icon: Users },
   { to: '/items', label: 'Items', Icon: Package },
@@ -195,12 +199,15 @@ function Shell({ name, onSignOut }) {
                 <Route path="invoices" element={<InvoicesPage />} />
                 <Route path="invoices/new" element={<InvoiceEditorPage />} />
                 <Route path="invoices/:id" element={<InvoicePage />} />
+                <Route path="invoices/:id/edit" element={<InvoiceEditorPage />} />
                 <Route path="quotations" element={<QuotationsPage />} />
                 <Route path="quotations/new" element={<QuotationEditorPage />} />
                 <Route path="quotations/:id" element={<QuotationPage />} />
                 <Route path="quotations/:id/edit" element={<QuotationEditorPage />} />
                 <Route path="credit-notes" element={<CreditNotesPage />} />
                 <Route path="credit-notes/:id" element={<CreditNotePage />} />
+                <Route path="debit-notes" element={<DebitNotesPage />} />
+                <Route path="debit-notes/:id" element={<DebitNotePage />} />
                 <Route path="payments" element={<PaymentsPage />} />
                 <Route path="customers" element={<CustomersPage />} />
                 <Route path="items" element={<ItemsPage />} />

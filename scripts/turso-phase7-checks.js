@@ -15,7 +15,7 @@ import { recoverCentral } from '../server/recovery/central.js';
 import { withRequest } from '../server/recovery/numbering.js';
 import { declareRecovery } from '../server/recovery/series.js';
 import { createInvoice } from '../server/services/invoices.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { invoiceSchema, parse } from '../server/validation.js';
 
 const TODAY = '2026-12-28';
@@ -119,6 +119,7 @@ export async function runPhase7Check({ connect, central, journal, books, dir, in
     invoiceDate: TODAY,
     dueDate: TODAY,
     placeOfSupply: '27',
+    reverseCharge: 'no',
     lines: [
       {
         itemId: null,

@@ -139,7 +139,7 @@ describe('Reports', () => {
 
   it('downloads as CSV and refuses wrong questions', async () => {
     const { bytes } = await app.send('GET', `/api/reports/statement/csv?customerId=${app.local.id}&from=2026-12-01&to=${TODAY}`);
-    assert.match(bytes.toString(), /05 Dec 2026,Invoice,INV\/26-27\/0002,236\.00,,336\.00/);
+    assert.match(bytes.toString(), /2026-12-05,Invoice,INV\/26-27\/0002,236\.00,,336\.00/);
     assert.equal((await app.send('GET', '/api/reports/statement')).status, 400);
     assert.equal((await app.send('GET', '/api/reports/other')).status, 404);
     assert.equal((await app.send('GET', '/api/reports/sales?from=2026-12-31&to=2026-12-01')).status, 400);

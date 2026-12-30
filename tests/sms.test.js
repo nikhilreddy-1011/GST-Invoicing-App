@@ -6,11 +6,10 @@ import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { registerSlot } from '../server/books/register.js';
 import { RESERVATION_MS } from '../server/books/slots.js';
-import { loadConfig } from '../server/config.js';
 import { SqliteDatabase } from '../server/db/sqlite.js';
 import { migrate, readSql, schemaVersion } from '../server/migrate.js';
 import { Accounts } from '../server/accounts.js';
-import { createSms, MOCK_SMS_CODE, noSms } from '../server/sms.js';
+import { createSms, noSms } from '../server/sms.js';
 import { fakeFast2Sms } from './fakeFast2Sms.js';
 import { LOGIN, OWNER, startApp } from './helpers.js';
 import { database, fakeCloud } from './pool-helpers.js';
@@ -300,70 +299,6 @@ describe('A sign up that is given up, with a pool of databases', () => {
     const code = app.lastSmsCode();
     for (let i = 0; i < 5; i += 1) await finish(app, body.challenge, other(code));
     assert.equal(await free(), 1);
-  });
-});
-
-describe('Local test mode', () => {
-  let app;
-  before(async () => {
-    app = await startApp({ sms: createSms({ provider: 'mock' }) });
-  });
-  after(() => app.stop());
-
-  it('refuses requests that are not from this computer itself', async () => {
-    for (const headers of [{ 'X-Forwarded-For': '203.0.113.9' }, { 'X-Real-IP': '192.168.1.5' }, { Forwarded: 'for=203.0.113.9' }]) {
-      const response = await app.send('POST', '/api/sign-up', OWNER, headers);
-      assert.equal(response.status, 403, JSON.stringify(headers));
-    }
-    const started = await app.send('POST', '/api/sign-up', OWNER);
-    const confirm = { challenge: started.body.challenge, code: app.lastCode() };
-    const emailed = await app.send('POST', '/api/sign-up/confirm', confirm);
-    const remote = await app.send('POST', '/api/sign-up/phone', { challenge: emailed.body.challenge, code: MOCK_SMS_CODE }, { 'X-Forwarded-For': '203.0.113.9' });
-    assert.equal(remote.status, 403);
-    const local = await app.send('POST', '/api/sign-up/phone', { challenge: emailed.body.challenge, code: MOCK_SMS_CODE });
-    assert.equal(local.status, 201);
-    assert.equal(app.fast2sms.requests.length, 0);
-  });
-
-  it('proves nothing once the app uses Fast2SMS', async () => {
-    const row = await app.accounts.db.get('SELECT phone_verified_by FROM users');
-    assert.equal(row.phone_verified_by, 'mock');
-    app.accounts.trustMockPhones = false;
-    assert.equal(await app.accounts.findForLogin(OWNER.phone), undefined);
-    app.accounts.trustMockPhones = true;
-    assert.ok(await app.accounts.findForLogin(OWNER.phone));
-  });
-
-  it('does not exist in Fast2SMS mode', async () => {
-    const real = await startApp();
-    try {
-      const { body } = await toSmsStep(real);
-      const response = await finish(real, body.challenge, real.lastSmsCode() === MOCK_SMS_CODE ? '000000' : MOCK_SMS_CODE);
-      assert.equal(response.status, 400);
-      assert.doesNotMatch(response.bytes.toString(), new RegExp(MOCK_SMS_CODE));
-    } finally {
-      await real.stop();
-    }
-  });
-
-  it('keeps the app from starting anywhere but a local development computer', () => {
-    const local = { SMS_PROVIDER: 'mock', NODE_ENV: 'development', LOCAL_TEST_MODE: 'true' };
-    assert.equal(loadConfig(local).sms.provider, 'mock');
-    for (const env of [
-      { NODE_ENV: 'production' },
-      { NODE_ENV: undefined },
-      { TRUST_PROXY: 'true' },
-      { RENDER: 'true', DATA_DIR: '/var/data/x' },
-      { VERCEL: '1' },
-      { RAILWAY_ENVIRONMENT: 'production' },
-      { APP_URL: 'https://invoices.example.com' },
-      { DB_DRIVER: 'turso', TURSO_DATABASE_URL: 'u', TURSO_AUTH_TOKEN: 't', TURSO_TOKEN_KEY: 'k', TURSO_JOURNAL_URL: 'u', TURSO_JOURNAL_TOKEN: 't', RECOVERY_KEY: Buffer.alloc(32).toString('base64') },
-    ]) {
-      assert.throws(() => loadConfig({ ...local, ...env }), /LOCAL_TEST_MODE/, JSON.stringify(env));
-    }
-    assert.throws(() => loadConfig({ SMS_PROVIDER: 'other' }), /fast2sms or mock/);
-    // The provider is chosen, never guessed from the keys.
-    assert.equal(loadConfig({ FAST2SMS_API_KEY: 'k', FAST2SMS_OTP_ID: 't' }).sms.provider, null);
   });
 });
 

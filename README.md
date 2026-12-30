@@ -1,6 +1,6 @@
 # GST Invoicing
 
-A web app for a small Indian business. It makes quotations, GST invoices and credit notes, tracks payments, and prepares the monthly figures your CA needs for GSTR-1 and GSTR-3B. It runs on one computer or a small server, and all data stays there.
+A web app for a small Indian business. It makes quotations, GST invoices, credit notes and debit notes, tracks payments and refunds, and prepares the monthly figures your CA needs for GSTR-1 and GSTR-3B. It runs on your computer or on a server. Records are kept in SQLite files where the app runs, or in [Turso](https://turso.tech/) databases for a host without a permanent disk ([docs/RECOVERY.md](docs/RECOVERY.md)).
 
 ## Install
 
@@ -33,10 +33,7 @@ You need about 5 minutes and an internet connection for the first start.
 
 ### First start
 
-Choose **Sign up**. Enter your full name, email address, phone number and a password of at least 10 characters, and the password again. Then pick one:
-
-- **A sample business**, to try the app with several months of invoices.
-- **An empty book**, for your own business.
+Choose **Sign up**. Enter your full name, email address, phone number and a password of at least 10 characters, and the password again. Your book starts empty.
 
 Sign up first confirms your email with a code, then your phone number with a code by SMS. Set up [both codes](#phone-codes-by-sms) before the first sign up.
 
@@ -47,13 +44,9 @@ You sign in with your email address **or** phone number and your password. Only 
 - Without Docker: look in the terminal window for `The code for`.
 - With Docker: the image runs in production mode, which never prints codes. Set up email first.
 
-### Testing on your own computer
+Every code is random, sent for real and checked for real. There are no fixed codes.
 
-Put `NODE_ENV=development` and `LOCAL_TEST_MODE=true` in `.env` and start the app again. Signing in at `http://localhost:3000` then needs no email: the code is `123456`. Creating an account still uses a real email code, which appears in the terminal if email is not set up. `NODE_ENV=development` alone switches nothing on.
-
-For the phone step without sending SMS, also put `SMS_PROVIDER=mock` in `.env`. The SMS code is then always `123456`, for sign up and for adding or changing a number. To keep test accounts apart from real data, also set `DATA_DIR=data-dev`. A number proved this way counts for nothing once the app uses Fast2SMS.
-
-The app refuses to start with `LOCAL_TEST_MODE=true` if `NODE_ENV` is not `development`, if it sees a hosting service (Render, Vercel, Railway and others), a proxy, Turso settings or an `APP_URL` that is not on this computer. Each test code is also refused unless the request comes straight from this computer. Never set these lines on a server.
+Without Fast2SMS, nobody can use **Sign up**. To run the app on your own computer without it, create the first account with the `ADMIN_USERNAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` settings below.
 
 The account is created when you enter the SMS code. The app then shows a **recovery code**. Save it. It lets you choose a new password if you cannot open your email.
 
@@ -62,9 +55,9 @@ The account is created when you enter the SMS code. The app then shows a **recov
 1. **Settings**: enter your business details. Your GSTIN decides your state, and your state decides which tax applies. If you already issued invoices this financial year, set the first invoice number here.
 2. **Customers** and **Items**: add them once. Leave the GSTIN empty for customers who are not registered.
 3. **New invoice**: choose a customer, then type an item name to fill in its code, price and rate. The place of supply decides the tax: your own state gives CGST and SGST, any other state gives IGST.
-4. **Invoice page**: open the PDF, print, send it by WhatsApp or email, record a payment, or create a credit note.
+4. **Invoice page**: open the PDF, print, send it by WhatsApp or email, edit, record a payment, or create a credit note or debit note.
 5. **Quotations**: send your prices first. When the customer agrees, **Make invoice** copies everything into a new invoice.
-6. **GST summary**: choose a month and download the CSV or JSON file for your CA. After the return is filed, **Lock month** keeps its figures from changing by mistake.
+6. **GST summary**: choose a month, quarter or financial year and download the CSV or JSON file for your CA. After the return is filed, **Lock month** keeps its figures from changing by mistake.
 7. **Reports**: who owes you money and for how long, a statement for one customer, the sales register, and sales by item. Each one can be printed or downloaded as CSV.
 8. **Settings, Backup**: download a backup every week and keep the file on another device.
 
@@ -72,12 +65,16 @@ The account is created when you enter the SMS code. The app then shows a **recov
 
 Press **Ctrl+K** anywhere to jump to a screen, an invoice or a customer.
 
-An invoice cannot be edited after it is created, because GST needs an unbroken series. To correct one:
+### Correcting an invoice
 
 | Situation | What to do |
 |---|---|
-| Wrong, and not yet reported in a return | Cancel it, then use **Copy to new invoice** |
-| Goods returned, or already reported in a return | Create a credit note |
+| No payment or note yet, month not locked, not yet in a return | **Edit invoice**. It keeps its number, and the earlier version is kept in its history |
+| Wrong customer or wrong in many ways, not yet reported | Cancel it, then use **Copy to new invoice** |
+| Goods returned or price reduced | Create a credit note |
+| Price or quantity charged too low | Create a debit note |
+
+A credit note does not return money. When you have paid the customer back, record it with **Record refund**.
 
 ### How amounts are rounded
 
@@ -89,10 +86,17 @@ An invoice cannot be edited after it is created, because GST needs an unbroken s
 
 - Upload to the GST portal, e-invoice IRN, e-way bills, inventory or purchases. Input tax credit is therefore not in the GSTR-3B figures.
 - E-invoicing is required above ₹5 crore turnover a year. A business of that size needs another product.
-- Debit notes, exports, SEZ sales, reverse charge, cess and the composition scheme.
+- Exports, SEZ sales, e-commerce sales, reverse charge, advances received, amendments to filed returns, compensation cess and the composition scheme.
+- Check HSN and SAC codes against the official list. The app checks only their form.
 - The JSON file is for your CA or your own tools. It is not in the upload format of the GST portal.
 
-GST rates change. Ask your CA to confirm the rate and code of each item, and to check the summary before you file.
+GST rates change. The rates the app accepts, with their dates, are listed in `shared/gst.js`. Ask your CA to confirm the rate and code of each item, and to check the summary before you file.
+
+### What this app does not do
+
+These are **unsupported** and cannot be invoiced: real estate and construction, tobacco and pan masala (including tax on retail sale price), export and SEZ supplies, and reverse charge.
+
+The rate catalogue (`shared/catalogue.js`) covers only some goods, from 22 September 2025, and no services. Every other rate is confirmed by hand with a reason. Such a rate is not officially verified: check it with your accountant.
 
 ## Configure
 
@@ -106,16 +110,14 @@ All settings are optional. Copy `.env.example` to `.env`, change it, and start t
 | `MAIL_DOMAIN` | `gstinvoice.learniq.study` | Resend only: senders are `auth@`, `login@`, `security@` and `billing@` this domain |
 | `APP_URL` | `http://localhost:3000` | Start of the password reset link. Needed on a server, with `https://` |
 | `NODE_ENV` | not set | `production` never prints codes |
-| `LOCAL_TEST_MODE` | not set | `true`, together with `NODE_ENV=development`, allows the test code on your own computer only |
 | `SMS_DAILY_LIMIT` | `100` | The most SMS codes sent in one day, to limit the cost |
 | `PROXY_SECRET` | not set | For a front end that passes requests on. See [docs/DEPLOY.md](docs/DEPLOY.md#rate-limits-behind-vercel-and-render) |
-| `SMS_PROVIDER` | not set | `fast2sms` sends real SMS codes. `mock` is for your own computer only. Not set: no sign up and no phone changes |
+| `SMS_PROVIDER` | not set | `fast2sms` sends SMS codes. Not set: no sign up and no phone changes |
 | `FAST2SMS_API_KEY`, `FAST2SMS_OTP_ID` | not set | Fast2SMS key and Smart OTP template ID. Keep them secret |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | not set, port `587` | The mail server that sends codes and invoices |
 | `MAIL_FROM` | not set | The sender, for example `GST Invoicing <billing@example.com>`. Needed with `SMTP_HOST` |
 | `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | not set | Create the first account at first start instead of with **Sign up**. This email counts as confirmed |
 | `ALLOW_SIGN_UP` | `true` | Set to `false` to stop new accounts |
-| `LOAD_SAMPLE_DATA` | `false` | With `ADMIN_USERNAME`, also load the sample business |
 | `TRUST_PROXY` | `false` | Set to `true` behind an HTTPS proxy or on a hosting service |
 
 The settings for Turso, automatic backups and recovery are described in [docs/RECOVERY.md](docs/RECOVERY.md).
@@ -167,13 +169,15 @@ The app listens only on your own computer. To share it, put it behind a proxy th
 
 ### Host it
 
-Any service that runs a Dockerfile works. Set `TRUST_PROXY=true`, `NODE_ENV=production`, `APP_URL`, the email settings and the SMS settings. Without them nobody can sign up or sign in there, because the app does not show codes on a hosted server. Some free services block SMTP; Resend is not affected, because it sends over HTTPS. Serverless services such as Vercel are not suitable: they do not keep the database files. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`. Without one, the service deletes all invoices at each restart; that is acceptable only for a demo with `LOAD_SAMPLE_DATA=true`.
+Any service that runs a Dockerfile works. Set `TRUST_PROXY=true`, `NODE_ENV=production`, `APP_URL`, the email settings and the SMS settings. Without them nobody can sign up or sign in there, because the app does not show codes on a hosted server. Some free services block SMTP; Resend is not affected, because it sends over HTTPS. Serverless services such as Vercel are not suitable: they do not keep the database files. If strangers should not create accounts, set `ALLOW_SIGN_UP=false`. Attach a permanent disk at `/app/data`, or use Turso. The app refuses to start on a hosting service that would lose records at a restart.
 
 To put the pages on Vercel and the server on Render, follow [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Update
 
 Download a backup first. Then put the new release in place of the old files and run the install command again. Docker keeps the data in a volume. Without Docker, keep the `data` folder and stop the app before you update.
+
+Updating from 1.3.0 adds what editing, refunds and debit notes need to each account's database. Existing records are not changed. An older app refuses to open an upgraded database, so keep the backup you downloaded before the update. If your settings still have `DEMO_MODE`, `LOCAL_TEST_MODE` or `SMS_PROVIDER=mock`, remove them, or the app will not start.
 
 Sign in no longer takes a username. Accounts made earlier sign in with their email address, and are asked for a name once. Their saved phone numbers show as **Unverified** and cannot be used to sign in until proved under **Account**. The login database is upgraded to version 7, and an older app refuses to open it.
 

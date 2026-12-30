@@ -29,6 +29,8 @@ const EMPTY = {
   upiId: '',
   invoicePrefix: 'INV',
   creditNotePrefix: 'CRN',
+  debitNotePrefix: 'DBN',
+  declaration: '',
   quotationPrefix: 'QTN',
   hsnDigits: 4,
   roundToRupee: true,
@@ -82,7 +84,24 @@ function BusinessTab() {
       {(data) => (
         <>
           <BusinessForm key={data.business ? 'saved' : 'new'} business={data.business} onSaved={business.reload} />
-          {data.business && <LogoForm hasLogo={data.business.hasLogo} onSaved={business.reload} />}
+          {data.business && (
+            <PictureForm
+              name="logo"
+              title="Logo"
+              help="PNG or JPEG, up to 1 MB. It appears at the top of invoices and notes."
+              has={data.business.hasLogo}
+              onSaved={business.reload}
+            />
+          )}
+          {data.business && (
+            <PictureForm
+              name="signature"
+              title="Signature"
+              help="PNG or JPEG, up to 1 MB. A picture of the authorised signature, printed above “Authorised signatory”."
+              has={data.business.hasSignature}
+              onSaved={business.reload}
+            />
+          )}
           {data.business && !data.nextInvoice.started && <FirstNumberForm nextInvoice={data.nextInvoice} onSaved={business.reload} />}
         </>
       )}
@@ -146,6 +165,7 @@ function BusinessForm({ business, onSaved }) {
         <div className="form-grid two">
           <TextField label="Invoice prefix" maxLength={4} {...text('invoicePrefix')} hint={`Numbers look like ${form.invoicePrefix || 'INV'}/26-27/0001.`} />
           <TextField label="Credit note prefix" maxLength={4} {...text('creditNotePrefix')} />
+          <TextField label="Debit note prefix" maxLength={4} {...text('debitNotePrefix')} />
           <TextField label="Quotation prefix" maxLength={4} {...text('quotationPrefix')} />
           <SelectField
             label="HSN digits"
@@ -163,6 +183,7 @@ function BusinessForm({ business, onSaved }) {
             <option value="exact">Keep exact paise</option>
           </SelectField>
           <TextField label="Terms printed on invoices" className="span-2" optional multiline rows={3} {...text('terms')} />
+          <TextField label="Declaration printed on invoices" className="span-2" optional multiline rows={2} {...text('declaration')} />
         </div>
         <FormError error={save.error} />
         <FormActions busy={save.busy} submitLabel="Save business details" />
@@ -171,26 +192,26 @@ function BusinessForm({ business, onSaved }) {
   );
 }
 
-function LogoForm({ hasLogo, onSaved }) {
+function PictureForm({ name, title, help, has, onSaved }) {
   const toast = useToast();
   const [version, setVersion] = useState(0);
   const save = useAction(async (file) => {
-    if (file) await api.upload('PUT', '/business/logo', file);
-    else await api.remove('/business/logo');
-    toast(file ? 'Logo saved.' : 'Logo removed.');
+    if (file) await api.upload('PUT', `/business/${name}`, file);
+    else await api.remove(`/business/${name}`);
+    toast(file ? `${title} saved.` : `${title} removed.`);
     setVersion(version + 1);
     onSaved();
   });
 
   return (
     <section className="card">
-      <h2>Logo</h2>
-      <p>PNG or JPEG, up to 1 MB. It appears at the top of invoices and credit notes.</p>
-      {hasLogo && <img className="logo-preview" src={`/api/business/logo?v=${version}`} alt="Your logo" />}
+      <h2>{title}</h2>
+      <p>{help}</p>
+      {has && <img className="logo-preview" src={`/api/business/${name}?v=${version}`} alt={`Your ${name}`} />}
       <div className="form-actions">
         <label className="button file-button">
           <ImageUp aria-hidden="true" />
-          {hasLogo ? 'Replace logo' : 'Choose logo'}
+          {has ? `Replace ${name}` : `Choose ${name}`}
           <input
             type="file"
             accept="image/png,image/jpeg"
@@ -202,10 +223,10 @@ function LogoForm({ hasLogo, onSaved }) {
             }}
           />
         </label>
-        {hasLogo && (
+        {has && (
           <button type="button" className="button" disabled={save.busy} onClick={() => save.run(null)}>
             <Trash2 aria-hidden="true" />
-            Remove logo
+            Remove {name}
           </button>
         )}
       </div>
@@ -250,11 +271,29 @@ function FirstNumberForm({ nextInvoice, onSaved }) {
 function BackupSection() {
   const toast = useToast();
   const [file, setFile] = useState(null);
+  // The series the server asks about, and what was typed for each.
+  const [series, setSeries] = useState(null);
+  const [issued, setIssued] = useState({});
   const restore = useAction(async () => {
-    await api.upload('POST', '/restore', file);
+    const answers = series?.map(({ document, fy }) => {
+      const typed = issued[`${document} ${fy}`] ?? '';
+      return { document, fy, last: /^\d{1,5}$/.test(typed) ? Number(typed) : undefined };
+    });
+    try {
+      await api.upload('POST', '/restore', file, answers && { 'X-Issued-Numbers': JSON.stringify(answers) });
+    } catch (error) {
+      if (error.numbering) setSeries(error.numbering);
+      throw error;
+    }
     toast('Backup restored.');
-    setFile(null);
+    choose(null);
   });
+  const choose = (next) => {
+    setFile(next);
+    setSeries(null);
+    setIssued({});
+    restore.reset();
+  };
 
   return (
     <section className="card">
@@ -273,7 +312,7 @@ function BackupSection() {
           type="file"
           accept=".db"
           onChange={(event) => {
-            setFile(event.target.files[0] ?? null);
+            choose(event.target.files[0] ?? null);
             event.target.value = '';
           }}
         />
@@ -284,11 +323,26 @@ function BackupSection() {
             <p>
               Replace all current data with <strong>{file.name}</strong>?
             </p>
+            {series?.map(({ document, fy, minimum }) => {
+              const key = `${document} ${fy}`;
+              return (
+                <TextField
+                  key={key}
+                  label={`Last ${document.replace('_', ' ')} number issued in ${fy}`}
+                  hint={minimum > 0 ? `${minimum} or higher` : '0 if none'}
+                  inputMode="numeric"
+                  maxLength={5}
+                  value={issued[key] ?? ''}
+                  onChange={(value) => setIssued({ ...issued, [key]: value.replace(/\D/g, '') })}
+                />
+              );
+            })}
+            {series && <p>Check your sent invoices if you are not sure. A higher number is safe. A lower one can repeat a number.</p>}
             <div className="form-actions">
               <button type="button" className="button danger" disabled={restore.busy} onClick={() => restore.run()}>
                 {restore.busy ? 'Restoring…' : 'Restore backup'}
               </button>
-              <button type="button" className="button" onClick={() => setFile(null)}>
+              <button type="button" className="button" onClick={() => choose(null)}>
                 Keep current data
               </button>
             </div>
@@ -402,6 +456,7 @@ function StatusSection() {
             <StatusRow label="Invoices" value={data.counts.invoices} />
             <StatusRow label="Quotations" value={data.counts.quotations} />
             <StatusRow label="Credit notes" value={data.counts.creditNotes} />
+            <StatusRow label="Debit notes" value={data.counts.debitNotes} />
             <StatusRow label="Payments" value={data.counts.payments} />
           </dl>
         )}

@@ -6,7 +6,7 @@ import { setVersion } from '../server/migrate.js';
 import { Journal } from '../server/recovery/journal.js';
 import { withRequest } from '../server/recovery/numbering.js';
 import { createInvoice } from '../server/services/invoices.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { BOOK_STEPS, BOOK_VERSION } from '../server/store.js';
 import { todayInIndia } from '../shared/dates.js';
 import { errorCode, retryBusy, sleep } from './turso-feasibility-lib.js';
@@ -143,6 +143,7 @@ export async function runLoadCheck({ databases, open: connect, net, levels, onRe
       dueDate: today,
       placeOfSupply: customer.stateCode,
       shipTo: '',
+      reverseCharge: 'no',
       notes: '',
       terms: '',
       lines: [

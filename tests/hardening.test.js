@@ -9,7 +9,6 @@ import { Accounts } from '../server/accounts.js';
 import { registerSlot } from '../server/books/register.js';
 import { loadConfig } from '../server/config.js';
 import { SqliteDatabase } from '../server/db/sqlite.js';
-import { isLocalRequest } from '../server/localRequest.js';
 import { migrate, readSql } from '../server/migrate.js';
 import { createSms } from '../server/sms.js';
 import { passwordProblem } from '../shared/password.js';
@@ -117,67 +116,6 @@ describe('A business database is held only for a proved email address', () => {
     assert.equal((await finish(app, body.challenge, '000000')).status, 400);
     assert.deepEqual(await states(app), ['free']);
     assert.equal(await app.accounts.any(), false);
-  });
-});
-
-describe('Test codes need a real development computer', () => {
-  const local = { NODE_ENV: 'development', LOCAL_TEST_MODE: 'true' };
-  const turso = { TURSO_DATABASE_URL: 'u', TURSO_AUTH_TOKEN: 't', TURSO_TOKEN_KEY: 'k', TURSO_JOURNAL_URL: 'u', TURSO_JOURNAL_TOKEN: 't' };
-  const hosts = {
-    Render: { RENDER: 'true', DATA_DIR: '/var/data/x' },
-    'a Render service id': { RENDER_SERVICE_ID: 'srv-1' },
-    Vercel: { VERCEL: '1' },
-    'a Vercel environment': { VERCEL_ENV: 'preview' },
-    Railway: { RAILWAY_ENVIRONMENT: 'dev' },
-    'a Railway project': { RAILWAY_PROJECT_ID: 'p' },
-    'Fly.io': { FLY_APP_NAME: 'a' },
-    Heroku: { DYNO: 'web.1' },
-    'Google Cloud Run': { K_SERVICE: 's' },
-    Azure: { WEBSITE_SITE_NAME: 's' },
-    'AWS Lambda': { AWS_LAMBDA_FUNCTION_NAME: 'f' },
-    AWS: { AWS_EXECUTION_ENV: 'AWS_ECS_FARGATE' },
-    Kubernetes: { KUBERNETES_SERVICE_HOST: '10.0.0.1' },
-    Netlify: { NETLIFY: 'true' },
-    Codespaces: { CODESPACES: 'true' },
-    Gitpod: { GITPOD_WORKSPACE_ID: 'w' },
-    Replit: { REPL_ID: 'r' },
-    'a proxy': { TRUST_PROXY: 'true' },
-    'a public address': { APP_URL: 'https://invoices.example.com' },
-    'a proxy secret': { PROXY_SECRET: 'x'.repeat(40) },
-    'Turso mode': { DB_DRIVER: 'turso', ...turso, RECOVERY_KEY: Buffer.alloc(32).toString('base64') },
-    'Turso settings': { TURSO_DATABASE_URL: 'libsql://example.invalid' },
-    production: { NODE_ENV: 'production' },
-    'no NODE_ENV': { NODE_ENV: '' },
-  };
-  for (const [name, env] of Object.entries(hosts)) {
-    it(`refuses to start with test codes: ${name}`, () => {
-      assert.throws(() => loadConfig({ ...local, ...env }), /LOCAL_TEST_MODE/);
-      assert.throws(() => loadConfig({ ...local, ...env, SMS_PROVIDER: 'mock' }), /LOCAL_TEST_MODE/);
-    });
-  }
-
-  it('switches nothing on from NODE_ENV alone', () => {
-    assert.equal(loadConfig({ NODE_ENV: 'development' }).localTestCode, false);
-    assert.throws(() => loadConfig({ NODE_ENV: 'development', SMS_PROVIDER: 'mock' }), /LOCAL_TEST_MODE=true/);
-    assert.equal(loadConfig({ ...local, SMS_PROVIDER: 'mock' }).sms.provider, 'mock');
-  });
-
-  it('refuses a request that shows a proxy or tunnel', () => {
-    const request = (headers) => ({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3000', ...headers } });
-    assert.equal(isLocalRequest(request({})), true);
-    for (const name of ['via', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'x-client-ip', 'x-original-host', 'fly-client-ip', 'x-vercel-id', 'ngrok-trace-id', 'cdn-loop']) {
-      assert.equal(isLocalRequest(request({ [name]: '1' })), false, name);
-    }
-  });
-
-  it('never uses the test SMS code when Fast2SMS fails or has no key', async () => {
-    for (const sms of [
-      createSms({ provider: 'fast2sms' }),
-      createSms({ provider: 'fast2sms', apiKey: 'k', otpId: 't' }, { fetch: () => Promise.reject(new TypeError('offline')) }),
-    ]) {
-      assert.equal(sms.name, 'fast2sms');
-      await assert.rejects(sms.verify('+919800000001', '123456', {}), (error) => error.status === 502 || error.status === 503);
-    }
   });
 });
 

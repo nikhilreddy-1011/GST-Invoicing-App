@@ -3,11 +3,13 @@
  * attention. `retryAfterSeconds` is set while a login is locked.
  */
 export class ApiError extends Error {
-  constructor(status, message, fields = {}, retryAfterSeconds = 0) {
+  constructor(status, message, fields = {}, retryAfterSeconds = 0, numbering = null) {
     super(message);
     this.status = status;
     this.fields = fields;
     this.retryAfterSeconds = retryAfterSeconds;
+    // Set when a restore needs the last issued numbers.
+    this.numbering = numbering;
   }
 }
 
@@ -37,8 +39,8 @@ async function request(method, path, options = {}) {
   }
 }
 
-async function send(method, path, { json, file, key } = {}) {
-  const options = { method, headers: {} };
+async function send(method, path, { json, file, key, headers } = {}) {
+  const options = { method, headers: { ...headers } };
   if (key) options.headers['X-Request-Key'] = key;
   if (json !== undefined) {
     options.headers['Content-Type'] = 'application/json';
@@ -59,7 +61,7 @@ async function send(method, path, { json, file, key } = {}) {
   if (response.ok) return body;
   // Before signing in, 401 means a wrong password. Afterwards it means that the session has ended.
   if (response.status === 401 && !['/login', '/recover'].includes(path)) window.dispatchEvent(new Event(SIGNED_OUT));
-  throw new ApiError(response.status, body?.message ?? 'The server sent an answer the app could not read.', body?.fields, body?.retryAfterSeconds);
+  throw new ApiError(response.status, body?.message ?? 'The server sent an answer the app could not read.', body?.fields, body?.retryAfterSeconds, body?.numbering);
 }
 
 export const api = {
@@ -67,7 +69,7 @@ export const api = {
   post: (path, json = {}, key) => request('POST', path, { json, key }),
   put: (path, json) => request('PUT', path, { json }),
   remove: (path, json) => request('DELETE', path, { json }),
-  upload: (method, path, file) => request(method, path, { file }),
+  upload: (method, path, file, headers) => request(method, path, { file, headers }),
 };
 
 /** Build "?a=1&b=2", leaving out empty values. */

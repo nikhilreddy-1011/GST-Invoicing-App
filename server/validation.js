@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isRealDate } from '../shared/dates.js';
+import { financialYearRange, isRealDate, PERIOD } from '../shared/dates.js';
 import { gstinProblem, isStateCode, UNITS } from '../shared/gst.js';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from '../shared/password.js';
 import { normalizePhone } from '../shared/phone.js';
@@ -36,6 +36,8 @@ const hsn = z
   .string({ error: 'Enter an HSN or SAC code.' })
   .trim()
   .regex(/^(\d{4}|\d{6}|\d{8})$/, 'An HSN or SAC code has 4, 6 or 8 digits.');
+const supplyClass = z.enum(['', 'nil', 'exempt', 'non_gst'], { error: 'Choose the 0% type.' }).default('');
+
 const unit = z.enum(
   UNITS.map((entry) => entry.code),
   { error: 'Choose a unit.' },
@@ -69,7 +71,7 @@ const prefix = (label) =>
     .toUpperCase()
     .regex(/^[A-Z0-9-]{1,4}$/, `The ${label} prefix has 1 to 4 letters, digits or hyphens.`)
     // Kept for the new number series that a data recovery starts.
-    .refine((value) => !/^[RCQ]-/.test(value), `The ${label} prefix cannot start with R-, C- or Q-.`);
+    .refine((value) => !/^[RCQD]-/.test(value), `The ${label} prefix cannot start with R-, C-, Q- or D-.`);
 
 const emailAddress = z
   .string({ error: 'Enter your email address.' })
@@ -112,7 +114,6 @@ export const signUpSchema = z
     phone: smsPhone,
     password: newPassword,
     confirmPassword: z.string({ error: 'Enter the password again.' }).min(1, 'Enter the password again.').max(200),
-    loadSample: z.boolean().default(false),
   })
   .superRefine(checkPassword)
   // `when` makes this run even while other fields are still wrong, so every problem is shown at once.
@@ -123,7 +124,7 @@ export const signUpSchema = z
   });
 /** The first account made from ADMIN_* settings. It adds its name and phone after signing in. */
 export const adminSchema = z
-  .object({ username, email: emailAddress, password: newPassword, loadSample: z.boolean().default(false) })
+  .object({ username, email: emailAddress, password: newPassword })
   .superRefine(checkPassword);
 export const profileSchema = z.object({ fullName });
 export const codeSchema = z.object({ challenge, code });
@@ -177,6 +178,8 @@ export const businessSchema = z
     upiId: optionalPattern(/^[\w.-]{2,}@[A-Za-z][\w.-]+$/, 'A UPI ID looks like name@bank.'),
     invoicePrefix: prefix('invoice'),
     creditNotePrefix: prefix('credit note'),
+    debitNotePrefix: prefix('debit note').default('DBN'),
+    declaration: optional(500),
     quotationPrefix: prefix('quotation').default('QTN'),
     hsnDigits: z.union([z.literal(4), z.literal(6)], { error: 'Choose 4 or 6 digits.' }),
     roundToRupee: z.boolean(),
@@ -186,6 +189,10 @@ export const businessSchema = z
   .refine((value) => value.invoicePrefix !== value.creditNotePrefix, {
     path: ['creditNotePrefix'],
     message: 'Use a different prefix from invoices.',
+  })
+  .refine((value) => ![value.invoicePrefix, value.creditNotePrefix, value.quotationPrefix].includes(value.debitNotePrefix), {
+    path: ['debitNotePrefix'],
+    message: 'Use a different prefix from the other documents.',
   })
   .refine((value) => ![value.invoicePrefix, value.creditNotePrefix].includes(value.quotationPrefix), {
     path: ['quotationPrefix'],
@@ -201,6 +208,8 @@ export const customerSchema = z
     city: optional(100),
     pincode: optionalPattern(pincode, 'A PIN code has 6 digits.'),
     ...contact,
+    // Left undefined by an older screen, so that saving a customer never clears it.
+    supplyLocation: z.enum(['', 'india', 'sez', 'overseas'], { error: 'Choose where this customer is.' }).optional(),
   })
   .refine((value) => !value.gstin || value.gstin.slice(0, 2) === value.stateCode, {
     path: ['stateCode'],
@@ -219,11 +228,18 @@ export const itemSchema = z
     unit,
     pricePaise: paise('a price'),
     rateBp: rate,
+    description: optional(300),
+    supplyClass,
   })
   .refine((value) => value.kind === 'goods' || value.hsnSac.startsWith('99'), {
     path: ['hsnSac'],
     message: 'A SAC code for a service starts with 99.',
-  });
+  })
+  .refine((value) => value.kind === 'service' || !value.hsnSac.startsWith('99'), {
+    path: ['hsnSac'],
+    message: 'Codes starting with 99 are for services. Enter the HSN code of the goods.',
+  })
+  .refine((value) => value.kind === 'service' || value.unit !== 'NA', { path: ['unit'], message: 'Choose a unit for goods.' });
 
 const invoiceLine = z.object({
   itemId: z.number().int().positive().nullable().default(null),
@@ -235,9 +251,17 @@ const invoiceLine = z.object({
   discountType: z.enum(['percent', 'amount']),
   discountValue: paise('a discount'),
   rateBp: rate,
+  supplyClass,
+  // Why the user confirms a rate that the app could not verify. Required only for such a rate.
+  confirmReason: optional(300),
 });
 
 const documentFields = {
+  // Empty means the question was not answered, which stops the document from being saved.
+  reverseCharge: z.enum(['', 'no', 'yes'], { error: 'Say whether reverse charge applies.' }).default(''),
+  // A discount on the whole document, shared among its lines before tax.
+  discountType: z.enum(['percent', 'amount']).default('amount'),
+  discountValue: paise('a discount').default(0),
   customerId: id('a customer'),
   placeOfSupply: stateCode,
   shipTo: optional(300),
@@ -251,21 +275,44 @@ export const invoiceSchema = z.object({
   dueDate: date('a due date'),
   quotationId: z.number().int().positive().nullable().default(null),
 });
+export const invoiceUpdateSchema = invoiceSchema.extend({
+  reason: required('a reason for the change', 300),
+  revision: z.number().int().min(0),
+});
 export const quotationSchema = z.object({ ...documentFields, quotationDate: date('a quotation date'), validUntil: date('a last day') });
 export const quotationStatusSchema = z.object({ status: z.enum(['open', 'accepted', 'declined']) });
 export const lockSchema = z.object({ lockedUntil: z.union([z.literal(''), date('a day')]) });
 
 export const cancelSchema = z.object({ reason: required('a reason', 300) });
 
+const onceEach = (lines) => new Set(lines.map((line) => line.invoiceLineId)).size === lines.length;
+const lineId = z.number().int().positive();
+const extraAmount = paise('an amount').min(1, 'Enter an amount above 0.');
+
 export const creditNoteSchema = z.object({
   invoiceId: id('an invoice'),
   noteDate: date('a date'),
   reason: required('a reason', 300),
+  // 'return' credits a quantity, 'value' takes an amount off the price.
+  kind: z.enum(['return', 'value']).default('return'),
   lines: z
-    .array(z.object({ invoiceLineId: z.number().int().positive(), qtyMilli: quantity }))
-    .min(1, 'Enter a quantity for at least one item.')
+    .array(z.object({ invoiceLineId: lineId, qtyMilli: quantity.optional(), amountPaise: extraAmount.optional() }))
+    .min(1, 'Enter a quantity or an amount for at least one item.')
     .max(MAX_LINES)
-    .refine((lines) => new Set(lines.map((line) => line.invoiceLineId)).size === lines.length, 'List each item only once.'),
+    .refine(onceEach, 'List each item only once.'),
+});
+
+export const debitNoteSchema = z.object({
+  invoiceId: id('an invoice'),
+  noteDate: date('a date'),
+  reason: required('a reason', 300),
+  lines: z
+    .array(z.object({ invoiceLineId: lineId, amountPaise: extraAmount }))
+    .min(1, 'Enter an amount for at least one item.')
+    .max(MAX_LINES)
+    .refine(onceEach, 'List each item only once.'),
+  // Needed only when the invoice is one this app no longer supports.
+  originalTreatmentConfirmed: z.boolean().default(false),
 });
 
 export const paymentSchema = z.object({
@@ -274,36 +321,79 @@ export const paymentSchema = z.object({
   amountPaise: paise('an amount').min(1, 'Enter an amount above 0.'),
   mode: z.enum(['upi', 'bank', 'cash', 'cheque', 'card'], { error: 'Choose how the money was received.' }),
   reference: optional(100),
+  // Set when the user confirms that a repeated reference is a different payment.
+  allowDuplicate: z.boolean().default(false),
 });
+
+export const refundSchema = z.object({
+  creditNoteId: id('a credit note'),
+  refundDate: date('a refund date'),
+  amountPaise: paise('an amount').min(1, 'Enter an amount above 0.'),
+  mode: z.enum(['upi', 'bank', 'cash', 'cheque', 'card'], { error: 'Choose how the money was returned.' }),
+  reference: optional(100),
+});
+
+export const issuedNumbersSchema = z
+  .array(
+    z.object({
+      document: z.enum(['invoice', 'credit_note', 'debit_note']),
+      fy: z.string().regex(/^\d{2}-\d{2}$/),
+      last: z.number({ error: 'Enter a number.' }).int('Enter a whole number.').min(0).max(99999, 'Enter at most 99999.'),
+    }),
+  )
+  .max(100);
 
 export const nextNumberSchema = z.object({
   nextNumber: z.number({ error: 'Enter a number.' }).int('Enter a whole number.').min(1, 'Enter 1 or more.').max(99999, 'Enter at most 99999.'),
 });
 
 const filterDate = z.string().refine(isRealDate, 'This date is not valid.').optional();
+const fy = z.union([z.literal(''), z.string().regex(/^\d{2}-\d{2}$/, 'Choose a financial year.')]).optional();
+/** A chosen financial year narrows the date range to it. */
+const withYear = ({ fy: year, ...filters }) => {
+  if (!year) return filters;
+  const range = financialYearRange(year);
+  return {
+    ...filters,
+    from: filters.from && filters.from > range.from ? filters.from : range.from,
+    to: filters.to && filters.to < range.to ? filters.to : range.to,
+  };
+};
 const page = z.coerce.number().int().min(1).default(1);
 const text = z.string().trim().max(100).default('');
 
-export const invoiceFilterSchema = z.object({
-  q: text,
-  status: z.enum(['', 'unpaid', 'part-paid', 'overdue', 'paid', 'credited', 'refund-due', 'cancelled']).default(''),
-  from: filterDate,
-  to: filterDate,
-  customerId: z.coerce.number().int().positive().optional(),
-  page,
-});
-export const quotationFilterSchema = z.object({
-  q: text,
-  status: z.enum(['', 'open', 'accepted', 'declined', 'expired', 'invoiced']).default(''),
-  from: filterDate,
-  to: filterDate,
-  page,
-});
+export const invoiceFilterSchema = z
+  .object({
+    q: text,
+    status: z.enum(['', 'unpaid', 'part-paid', 'overdue', 'paid', 'credited', 'refund-due', 'cancelled']).default(''),
+    from: filterDate,
+    to: filterDate,
+    fy,
+    customerId: z.coerce.number().int().positive().optional(),
+    page,
+  })
+  .transform(withYear);
+export const quotationFilterSchema = z
+  .object({
+    q: text,
+    status: z.enum(['', 'open', 'accepted', 'declined', 'expired', 'invoiced']).default(''),
+    from: filterDate,
+    to: filterDate,
+    fy,
+    page,
+  })
+  .transform(withYear);
 export const pageSchema = z.object({ page });
-export const documentFilterSchema = z.object({ q: text, from: filterDate, to: filterDate, page });
-export const listFilterSchema = z.object({ q: text, archived: z.enum(['0', '1']).default('0') });
-export const monthSchema = z.string({ error: 'Choose a month.' }).regex(/^20\d{2}-(0[1-9]|1[0-2])$/, 'Choose a month.');
-export const reportSchema = z.object({ from: filterDate, to: filterDate, customerId: z.coerce.number().int().positive().optional() });
+export const documentFilterSchema = z.object({ q: text, from: filterDate, to: filterDate, fy, page }).transform(withYear);
+export const dashboardSchema = z.object({ from: filterDate, to: filterDate, fy }).transform(withYear);
+export const listFilterSchema = z.object({
+  q: text,
+  archived: z.enum(['0', '1']).default('0'),
+  state: z.string().max(2).default(''),
+  registration: z.enum(['', 'registered', 'unregistered']).default(''),
+});
+export const monthSchema = z.string({ error: 'Choose a month.' }).regex(PERIOD, 'Choose a month, a quarter or a financial year.');
+export const reportSchema = z.object({ from: filterDate, to: filterDate, fy, customerId: z.coerce.number().int().positive().optional() }).transform(withYear);
 export const idSchema = z
   .string()
   .regex(/^[1-9]\d{0,14}$/)

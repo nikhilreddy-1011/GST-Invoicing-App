@@ -1,8 +1,8 @@
 // A new number series. Needed after a recovery that may have lost numbers: the old series is
 // left alone, so a number that was already given to a customer can never appear twice.
-export const SERIES_LETTERS = { invoice: 'R', credit_note: 'C', quotation: 'Q' };
-export const DOCUMENT_TABLES = { invoice: 'invoices', credit_note: 'credit_notes', quotation: 'quotations' };
-const CODE = /^[RCQ]-([0-9A-Z]{2})(?:\/|$)/;
+export const SERIES_LETTERS = { invoice: 'R', credit_note: 'C', quotation: 'Q', debit_note: 'D' };
+export const DOCUMENT_TABLES = { invoice: 'invoices', credit_note: 'credit_notes', quotation: 'quotations', debit_note: 'debit_notes' };
+const CODE = /^[RCQD]-([0-9A-Z]{2})(?:\/|$)/;
 
 /** The next two-character code after every one that appears in these numbers and prefixes. */
 export function nextSeries(texts, atLeast = 1) {

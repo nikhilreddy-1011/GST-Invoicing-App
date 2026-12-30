@@ -1,6 +1,6 @@
 import { useLoad } from '../hooks.js';
 import { formatDate } from '../../../shared/dates.js';
-import { documentTitle, taxByRate } from '../../../shared/documents.js';
+import { COPY_LABELS, documentTitle, taxByRate, upiLink } from '../../../shared/documents.js';
 import { stateLabel, stateTaxName } from '../../../shared/gst.js';
 import { formatAmount, formatQuantity, formatRate, formatRupees } from '../../../shared/money.js';
 import { amountInWords } from '../../../shared/words.js';
@@ -10,7 +10,9 @@ export function InvoicePaper({ invoice }) {
   const { supplier } = invoice;
   return (
     <Paper
+      base="invoices"
       title={documentTitle(invoice)}
+      copy={COPY_LABELS.original}
       document={invoice}
       total={['Invoice total', invoice.total]}
       cancelled={invoice.state === 'cancelled'}
@@ -40,10 +42,13 @@ export function InvoicePaper({ invoice }) {
                 </p>
               )}
               {supplier.upiId && <p>UPI {supplier.upiId}</p>}
+              {invoice.balance > 0 && invoice.state !== 'cancelled' && upiLink(invoice) && (
+                <img className="paper-qr" src={`/api/invoices/${invoice.id}/upi-qr`} alt="UPI payment code for the balance due" />
+              )}
             </>
           )}
         </div>
-        <Signature name={supplier.name} />
+        <Signature base="invoices" document={invoice} />
       </div>
       <Remarks document={invoice} />
     </Paper>
@@ -53,6 +58,7 @@ export function InvoicePaper({ invoice }) {
 export function QuotationPaper({ quotation }) {
   return (
     <Paper
+      base="quotations"
       title="Quotation"
       document={quotation}
       total={['Quotation total', quotation.total]}
@@ -65,22 +71,25 @@ export function QuotationPaper({ quotation }) {
     >
       <div className="paper-end">
         <p>This is an offer, not a tax invoice.</p>
-        <Signature name={quotation.supplier.name} />
+        <Signature base="quotations" document={quotation} />
       </div>
       <Remarks document={quotation} />
     </Paper>
   );
 }
 
-export function CreditNotePaper({ note }) {
+/** A credit note or a debit note. `kind` is 'Credit' or 'Debit'. */
+export function NotePaper({ note, kind }) {
+  const base = `${kind.toLowerCase()}-notes`;
   return (
     <Paper
-      title="Credit note"
+      base={base}
+      title={`${kind} note`}
       document={note}
-      total={['Credit total', note.total]}
+      total={[`${kind} total`, note.total]}
       cancelled={note.status === 'cancelled'}
       facts={[
-        ['Credit note number', note.number],
+        [`${kind} note number`, note.number],
         ['Date', formatDate(note.noteDate)],
         ['Against invoice', `${note.invoiceNumber}, ${formatDate(note.invoiceDate)}`],
         ['Place of supply', stateLabel(note.placeOfSupply)],
@@ -89,13 +98,13 @@ export function CreditNotePaper({ note }) {
     >
       <div className="paper-end">
         <div />
-        <Signature name={note.supplier.name} />
+        <Signature base={base} document={note} />
       </div>
     </Paper>
   );
 }
 
-function Paper({ title, document, total: [totalLabel, total], facts, cancelled, children }) {
+function Paper({ base, title, copy, document, total: [totalLabel, total], facts, cancelled, children }) {
   const { supplier, customer, isInterState } = document;
   const business = useLoad('/business');
   const stateTax = stateTaxName(document.placeOfSupply);
@@ -105,7 +114,8 @@ function Paper({ title, document, total: [totalLabel, total], facts, cancelled, 
   return (
     <article className={cancelled ? 'paper cancelled' : 'paper'}>
       <header className="paper-head">
-        {business.data?.business?.hasLogo && <img src="/api/business/logo" alt="" />}
+        {/* A document keeps the logo it was made with. Older ones show today's. */}
+        {(supplier.logoHash ?? business.data?.business?.hasLogo) ? <img src={`/api/${base}/${document.id}/logo`} alt="" /> : null}
         <div>
           <h2>{supplier.name}</h2>
           <p>
@@ -117,7 +127,10 @@ function Paper({ title, document, total: [totalLabel, total], facts, cancelled, 
           </p>
           <p className="strong">GSTIN {supplier.gstin}</p>
         </div>
-        <div className="paper-title">{title}</div>
+        <div className="paper-title">
+          {title}
+          {copy && <small>{copy}</small>}
+        </div>
       </header>
 
       <div className="paper-parties">
@@ -166,12 +179,21 @@ function Paper({ title, document, total: [totalLabel, total], facts, cancelled, 
                 <td>{line.description}</td>
                 <td>{line.hsnSac}</td>
                 <td className="num">
-                  {formatQuantity(line.qtyMilli)} {line.unit !== 'NA' && line.unit}
+                  {line.qtyMilli ? (
+                    <>
+                      {formatQuantity(line.qtyMilli)} {line.unit !== 'NA' && line.unit}
+                    </>
+                  ) : (
+                    'Price change'
+                  )}
                 </td>
                 {isInvoice && <td className="num">{formatAmount(line.pricePaise)}</td>}
                 {hasDiscount && <td className="num">{formatAmount(line.discount)}</td>}
                 <td className="num">{formatAmount(line.taxable)}</td>
-                <td className="num">{formatRate(line.rateBp)}</td>
+                <td className="num">
+                  {formatRate(line.rateBp)}
+                  {line.rateBasis === 'confirmed' && '*'}
+                </td>
                 <TaxCells row={line} isInterState={isInterState} />
                 <td className="num">{formatAmount(line.total)}</td>
               </tr>
@@ -179,6 +201,12 @@ function Paper({ title, document, total: [totalLabel, total], facts, cancelled, 
           </tbody>
         </table>
       </div>
+      {document.lines.some((line) => line.rateBasis === 'confirmed') && (
+        <p className="muted">* Rate entered and confirmed by the user. It has not been verified against official GST notifications.</p>
+      )}
+      {document.originalTreatmentConfirmed && (
+        <p className="muted">Tax follows the treatment on the original invoice, as confirmed by the user. This app does not verify or support that treatment.</p>
+      )}
 
       <dl className="totals">
         {hasDiscount && (
@@ -196,6 +224,7 @@ function Paper({ title, document, total: [totalLabel, total], facts, cancelled, 
             <Row label={stateTax} value={document.sgst} />
           </>
         )}
+        <Row label="Total tax" value={document.cgst + document.sgst + document.igst} />
         {document.roundOff !== 0 && <Row label="Round off" value={document.roundOff} />}
         <div className="grand">
           <dt>{totalLabel}</dt>
@@ -211,6 +240,12 @@ function Paper({ title, document, total: [totalLabel, total], facts, cancelled, 
 function Remarks({ document }) {
   return (
     <>
+      {document.supplier.declaration && (
+        <>
+          <h3>Declaration</h3>
+          <p className="keep-lines">{document.supplier.declaration}</p>
+        </>
+      )}
       {document.notes && (
         <>
           <h3>Notes</h3>
@@ -284,10 +319,12 @@ function Row({ label, value }) {
   );
 }
 
-function Signature({ name }) {
+function Signature({ base, document }) {
+  const { supplier } = document;
   return (
     <div className="signature">
-      <p>For {name}</p>
+      <p>For {supplier.name}</p>
+      {supplier.signatureHash ? <img src={`/api/${base}/${document.id}/signature`} alt="Signature" /> : null}
       <p>Authorised signatory</p>
     </div>
   );

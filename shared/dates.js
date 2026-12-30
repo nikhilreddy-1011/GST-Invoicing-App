@@ -35,6 +35,25 @@ export function financialYearStart(date) {
   return `${month >= 4 ? year : year - 1}-04-01`;
 }
 
+/** '26-27' runs from 2026-04-01 to 2027-03-31. */
+export function financialYearRange(fy) {
+  const start = 2000 + Number(fy.slice(0, 2));
+  return { from: `${start}-04-01`, to: `${start + 1}-03-31` };
+}
+
+export const PERIOD = /^(20\d{2}-(0[1-9]|1[0-2])|\d{2}-\d{2}(-Q[1-4])?)$/;
+
+/** A month '2026-12', a financial year '26-27' or a quarter of one '26-27-Q3'. */
+export function periodRange(period) {
+  if (/^20\d{2}-/.test(period)) return { from: `${period}-01`, to: `${period}-31`, label: formatMonth(period) };
+  const [, fy, quarter] = /^(\d{2}-\d{2})(?:-Q([1-4]))?$/.exec(period);
+  const year = financialYearRange(fy);
+  if (!quarter) return { ...year, label: `Financial year 20${fy}` };
+  const first = addMonths(year.from.slice(0, 7), (Number(quarter) - 1) * 3);
+  const last = addMonths(first, 2);
+  return { from: `${first}-01`, to: `${last}-31`, label: `Quarter ${quarter} of 20${fy} (${formatMonth(first)} to ${formatMonth(last)})` };
+}
+
 /**
  * Section 34 of the CGST Act: tax can be reduced by a credit note until
  * 30 November after the end of the financial year of the sale.

@@ -2,10 +2,10 @@ import { useSearchParams } from 'react-router-dom';
 import { Download, Printer } from 'lucide-react';
 import { query } from '../api.js';
 import { useLoad, useTitle } from '../hooks.js';
-import { Empty, Loaded, PageHeader } from '../components/display.jsx';
+import { Empty, Loaded, PageHeader, recentYears } from '../components/display.jsx';
 import { ReportTable } from '../components/ReportTable.jsx';
 import { Segmented } from '../components/Segmented.jsx';
-import { addDays, financialYearStart, todayInIndia } from '../../../shared/dates.js';
+import { addDays, financialYearRange, financialYearStart, todayInIndia } from '../../../shared/dates.js';
 
 const REPORTS = [
   { value: 'ageing', label: 'Money owed', totalled: ['notDue', 'upTo30', 'upTo60', 'upTo90', 'over90', 'owedBack', 'total'] },
@@ -51,6 +51,24 @@ export function ReportsPage() {
         <Segmented label="Report" options={REPORTS} value={report.value} onChange={(value) => change({ report: value })} />
         {report.dates && (
           <search className="filters">
+            <label>
+              <span>Financial year</span>
+              <select
+                value={recentYears().find((year) => financialYearRange(year).from === filters.from && filters.to <= financialYearRange(year).to) ?? ''}
+                onChange={(event) => {
+                  if (!event.target.value) return;
+                  const { from, to } = financialYearRange(event.target.value);
+                  change({ from, to: to < today ? to : today });
+                }}
+              >
+                <option value="">Own dates</option>
+                {recentYears().map((year) => (
+                  <option key={year} value={year}>
+                    20{year}
+                  </option>
+                ))}
+              </select>
+            </label>
             {report.customer && (
               <label className="filter-search">
                 <span>Customer</span>

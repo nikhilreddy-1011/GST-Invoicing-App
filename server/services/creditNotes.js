@@ -27,7 +27,7 @@ export async function listCreditNotes(db, filters) {
       filter.params,
     );
     const rows = await tx.all(
-      `SELECT c.id, c.number, c.note_date AS noteDate, c.total, c.status, c.reason,
+      `SELECT c.id, c.number, c.note_date AS noteDate, c.total, c.status, c.reason, c.kind,
          i.id AS invoiceId, i.number AS invoiceNumber, i.customer_name AS customerName
        ${from} ${filter.where} ORDER BY c.note_date DESC, c.id DESC LIMIT @limit OFFSET @offset`,
       { ...filter.params, limit: PAGE_SIZE, offset: (filters.page - 1) * PAGE_SIZE },
@@ -53,6 +53,22 @@ export async function getCreditNote(db, id, today) {
       number: row.number,
       noteDate: row.note_date,
       reason: row.reason,
+      kind: row.kind,
+      refunds: await tx.all(
+        `SELECT id, refund_date AS refundDate, amount, mode, reference FROM refunds
+         WHERE credit_note_id = ? AND voided_at = '' ORDER BY refund_date, id`,
+        [id],
+      ),
+      // What could be paid back now: only money the customer has overpaid.
+      refundable: row.status === 'issued'
+        ? Math.max(
+            0,
+            Math.min(
+              -invoice.balance,
+              row.total - (await tx.get("SELECT COALESCE(SUM(amount), 0) AS n FROM refunds WHERE credit_note_id = ? AND voided_at = ''", [id])).n,
+            ),
+          )
+        : 0,
       status: row.status,
       cancelReason: row.cancel_reason,
       invoiceId: invoice.id,
@@ -87,6 +103,17 @@ async function alreadyCredited(db, invoiceId) {
   return new Map(rows.map(({ lineId, ...amounts }) => [lineId, amounts]));
 }
 
+/** Reduce the price of a line by an amount before tax, with no goods coming back. */
+export function creditValue(line, taxablePaise, credited) {
+  const isLastPart = line.taxable - credited.taxable === taxablePaise;
+  const amounts = { taxable: taxablePaise };
+  for (const field of ['cgst', 'sgst', 'igst']) {
+    const left = line[field] - credited[field];
+    amounts[field] = isLastPart ? left : Math.min(left, mulDivRound(line[field], taxablePaise, line.taxable));
+  }
+  return { ...amounts, total: amounts.taxable + amounts.cgst + amounts.sgst + amounts.igst };
+}
+
 /**
  * Credit part or all of a line. The amounts follow the quantity. The last part takes
  * whatever is left, so a fully credited line comes to exactly zero with no stray paisa.
@@ -101,7 +128,8 @@ export function creditLine(line, qtyMilli, credited) {
   return { ...amounts, total: amounts.taxable + amounts.cgst + amounts.sgst + amounts.igst };
 }
 
-export async function createCreditNote(db, input, today) {
+export async function createCreditNote(db, values, today) {
+  const input = { kind: 'return', ...values };
   return await db.transaction(async (tx) => {
     const done = await receiptFor(tx, 'credit_note');
     if (done) return await getCreditNote(tx, done, today);
@@ -122,26 +150,41 @@ export async function createCreditNote(db, input, today) {
       const line = invoice.lines.find((candidate) => candidate.id === entry.invoiceLineId);
       if (!line) throw invalid('One of the items is not on this invoice.');
       const credited = creditedByLine.get(line.id) ?? NOTHING_CREDITED;
-      const available = line.qtyMilli - credited.qtyMilli;
-      if (entry.qtyMilli > available) {
-        throw invalidField(`lines.${index}.qtyMilli`, `Only ${formatQuantity(available)} of ${line.description} can still be credited.`);
+      if (input.kind === 'value') {
+        const left = line.taxable - credited.taxable;
+        if (!entry.amountPaise) throw invalidField(`lines.${index}.amountPaise`, 'Enter the amount to take off.');
+        if (entry.amountPaise > left) {
+          throw invalidField(`lines.${index}.amountPaise`, `Only ${formatRupees(left)} before tax can still be credited on ${line.description}.`);
+        }
+        lines.push({ invoiceLineId: line.id, qtyMilli: 0, ...creditValue(line, entry.amountPaise, credited) });
+      } else {
+        const available = line.qtyMilli - credited.qtyMilli;
+        if (!entry.qtyMilli) throw invalidField(`lines.${index}.qtyMilli`, 'Enter a quantity.');
+        if (entry.qtyMilli > available) {
+          throw invalidField(`lines.${index}.qtyMilli`, `Only ${formatQuantity(available)} of ${line.description} can still be credited.`);
+        }
+        if (credited.taxable >= line.taxable && line.taxable > 0) {
+          throw invalidField(`lines.${index}.qtyMilli`, `The whole value of ${line.description} is already credited.`);
+        }
+        lines.push({ invoiceLineId: line.id, qtyMilli: entry.qtyMilli, ...creditLine(line, entry.qtyMilli, credited) });
       }
-      lines.push({ invoiceLineId: line.id, qtyMilli: entry.qtyMilli, ...creditLine(line, entry.qtyMilli, credited) });
     }
 
     const sum = (field) => lines.reduce((total, line) => total + line[field], 0);
     const quantityLeft = invoice.lines.reduce((total, line) => total + line.qtyMilli - line.creditedMilli, 0) - sum('qtyMilli');
-    // The invoice's round-off is credited together with its last item.
+    const valueLeft =
+      invoice.lines.reduce((total, line) => total + line.taxable - (creditedByLine.get(line.id)?.taxable ?? 0), 0) - sum('taxable');
+    // The invoice's round-off is credited together with the last of it.
     const roundOff =
-      quantityLeft === 0
+      quantityLeft === 0 || valueLeft === 0
         ? invoice.roundOff -
           (await tx.get("SELECT COALESCE(SUM(round_off), 0) AS n FROM credit_notes WHERE invoice_id = ? AND status = 'issued'", [invoice.id])).n
         : 0;
 
     const { fy, seq, number } = await takeNextNumber(tx, 'credit_note', business.creditNotePrefix, input.noteDate);
     const { lastInsertRowid: creditNoteId } = await tx.run(
-      `INSERT INTO credit_notes (number, fy, seq, note_date, invoice_id, reason, taxable, cgst, sgst, igst, round_off, total)
-         VALUES (@number, @fy, @seq, @noteDate, @invoiceId, @reason, @taxable, @cgst, @sgst, @igst, @roundOff, @total)`,
+      `INSERT INTO credit_notes (number, fy, seq, note_date, invoice_id, reason, kind, taxable, cgst, sgst, igst, round_off, total)
+         VALUES (@number, @fy, @seq, @noteDate, @invoiceId, @reason, @kind, @taxable, @cgst, @sgst, @igst, @roundOff, @total)`,
       {
         number,
         fy,
@@ -149,6 +192,7 @@ export async function createCreditNote(db, input, today) {
         noteDate: input.noteDate,
         invoiceId: invoice.id,
         reason: input.reason,
+        kind: input.kind,
         taxable: sum('taxable'),
         cgst: sum('cgst'),
         sgst: sum('sgst'),
@@ -171,6 +215,7 @@ export async function cancelCreditNote(db, id, reason, today) {
     const note = await getCreditNote(tx, id, today);
     if (note.status === 'cancelled') throw conflict('This credit note is already cancelled.');
     await checkMonthIsOpen(tx, note.noteDate);
+    if (note.refunds.length) throw conflict('Money was refunded on this credit note. Void the refund first.');
     await tx.run("UPDATE credit_notes SET status = 'cancelled', cancel_reason = ? WHERE id = ?", [reason, id]);
     await record(tx, 'Credit note cancelled', note.number, reason);
     return await getCreditNote(tx, id, today);

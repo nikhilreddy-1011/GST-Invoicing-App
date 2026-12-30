@@ -41,6 +41,9 @@ export const BUSINESS = {
   terms: '',
 };
 
+/** For a line whose rate the catalogue does not verify: the user's written reason. */
+export const CONFIRMED = { confirmReason: 'Test data: rate confirmed by hand' };
+
 export const line = (values = {}) => ({
   itemId: null,
   description: 'Paper',
@@ -66,6 +69,17 @@ export async function temporaryStore() {
   };
 }
 
+/**
+ * The answers the app needs before it saves a document: where the customer is and whether reverse
+ * charge applies. Filled in for the ordinary case unless a test gives its own.
+ */
+function withSupplyAnswers(method, url, body) {
+  if (!body || Buffer.isBuffer(body) || !['POST', 'PUT'].includes(method)) return body;
+  if (/^\/api\/(invoices|quotations)(\/\d+)?$/.test(url)) return { reverseCharge: 'no', ...body };
+  if (method === 'POST' && url === '/api/customers') return { supplyLocation: 'india', ...body };
+  return body;
+}
+
 /** Start the real app on a free port with its own empty data folder. */
 export async function startApp({
   today = TODAY,
@@ -88,7 +102,8 @@ export async function startApp({
   const base = `http://localhost:${server.address().port}`;
   let cookie = '';
 
-  const send = async (method, url, body, headers = {}) => {
+  const send = async (method, url, given, headers = {}) => {
+    const body = withSupplyAnswers(method, url, given);
     const isFile = Buffer.isBuffer(body);
     const response = await fetch(base + url, {
       method,
