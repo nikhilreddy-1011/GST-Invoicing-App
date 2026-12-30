@@ -6,6 +6,8 @@ A web app for a small Indian business. It makes quotations, GST invoices, credit
 
 You need an internet connection for the install. Setup takes a few minutes, and no email or SMS service is needed to try the app on your own computer.
 
+This version was installed from its ZIP and tested on Linux with Node.js 22.14, 22.24 and 24.24. The same checks for Windows and Docker run on GitHub. Their latest result is on the [Actions page](https://github.com/nikhilreddy-1011/GST-Invoicing-App/actions).
+
 ### Without Docker
 
 1. Install [Node.js](https://nodejs.org/) version 22 (22.14 or newer). Version 24 works too; npm then prints a warning `EBADENGINE`, which you can ignore. To see your version, open a terminal and run `node -v`.
@@ -325,7 +327,7 @@ npm run release        # tests, then release/gst-invoicing-<version>.zip
 
 To publish a release: raise the version in `package.json` (`npm version 1.5.1 --no-git-tag-version`) and in `compose.yaml`, describe it in `CHANGELOG.md`, commit, and run `npm run release`. It makes the ZIP from the last commit, so `.env`, `data` and other files that are not in Git can never be in it. Unzip it into a new folder, run `npm run setup` and `npm run smoke` there, and only then upload it to a GitHub release with the tag `v` and the version.
 
-GitHub runs the tests on Linux and Windows with Node.js 22.14, 22 and 24 for every change, installs the ZIP on both, and builds and uses the Docker image (`.github/workflows/checks.yml`).
+`.github/workflows/checks.yml` tells GitHub to run the tests on Linux and Windows with Node.js 22.14, 22 and 24 for every change on `main`, to install the ZIP on both, and to build and use the Docker image. Look at the result on the [Actions page](https://github.com/nikhilreddy-1011/GST-Invoicing-App/actions) before you publish.
 
 [docs/CODE-GUIDE.md](docs/CODE-GUIDE.md) explains how the code is organised and why.
 

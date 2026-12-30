@@ -26,12 +26,13 @@ No database is upgraded and no existing account or record changes. An older vers
 
 - The app needs Node.js 22.14 or newer and now says so. With 22.9 to 22.13, which the README allowed, it stopped without any message.
 - `npm run smoke` checks an installed copy from the outside.
-- Tests run on GitHub for Linux and Windows, together with an install from the ZIP and the Docker image.
+- GitHub checks are set up for Linux and Windows, together with an install from the ZIP and the Docker image.
 - **Fixed:** buttons on the sign-in and sign-up screens showed three wrong characters instead of `…` while they were busy.
 - The documentation described phone codes on a server wrongly in several places.
 
 ### Not verified
 
+- The install on Windows and the Docker image. GitHub had not started the checks for them when this version was published. The [Actions page](https://github.com/nikhilreddy-1011/GST-Invoicing-App/actions) shows their result.
 - Nothing new was tested on Turso Cloud. Its client was tested with local files.
 - Fast2SMS was tested with a stand-in, not with real messages.
 

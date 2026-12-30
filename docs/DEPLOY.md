@@ -58,7 +58,7 @@ With local files (not on the free plan) the database is a folder, `accounts.db` 
 
 `vercel.json` passes `/api` on to one Render address. Check that it is the address of your service. After a change, commit, push and deploy both.
 
-Vercel may deploy a push to `main` by itself, but `render.yaml` turns automatic deploys off for the server. After each update deploy the server first, or right after the push. Until both have the same version, a new screen can offer something that the old server does not know, such as **Add sample records**. No record is lost or changed by that.
+Vercel deploys a push to `main` by itself. For the server it depends on **Settings > Build & Deploy > Auto-Deploy** in Render: `render.yaml` turns it off, but a service that was made by hand has its own setting and may deploy each push too. If it is off, deploy the server right after the push. Until both have the same version, a new screen can offer something that the old server does not know, such as **Add sample records**. No record is lost or changed by that.
 
 ## 4. Check the live site
 
