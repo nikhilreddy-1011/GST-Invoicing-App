@@ -107,6 +107,19 @@
 .access .new-password + .button { margin-top: 1.35rem; }
 .access .access-heading + .segmented { margin-top: 0; }
 .access-help { margin-top: 1rem; text-align: center; }
+/* Two cards to choose one from */
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.75rem; min-width: 0; margin: 1.25rem 0 0; padding: 0; border: 0; }
+.choices legend { padding: 0; margin-bottom: 0.5rem; font-size: 0.875rem; font-weight: 550; }
+.choice { display: grid; grid-template-columns: 1fr auto; gap: 0.2rem 0.5rem; align-content: start; padding: 0.9rem; border: 1px solid var(--control); border-radius: 12px; background: var(--card); cursor: pointer; transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s; }
+.choice:hover { border-color: var(--brand); }
+.choice:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 1px var(--brand); }
+.choice:has(input:focus-visible) { outline: 3px solid rgb(67 56 202 / 45%); outline-offset: 2px; }
+.choice input:focus-visible { outline: 0; }
+.choice svg { width: 1.35rem; height: 1.35rem; margin-bottom: 0.35rem; color: var(--brand); }
+.choice strong, .choice small { grid-column: 1 / -1; }
+.choice strong { font-size: 0.9375rem; font-weight: 600; }
+.choice small { color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
+.choices + .button, .choices + .form-error { margin-top: 1.35rem; }
 .code-sent { display: flex; align-items: center; gap: 0.75rem; margin-top: 1.05rem; padding: 0.75rem 1rem; border-radius: 12px; background: var(--brand-soft); color: var(--brand-dark); font-size: 0.875rem; }
 .code-sent svg { width: 1.4rem; height: 1.4rem; }
 .code-resend { margin-top: 1rem; text-align: center; }

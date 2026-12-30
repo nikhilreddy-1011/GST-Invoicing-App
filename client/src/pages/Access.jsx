@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useAnimate } from 'motion/react';
-import { CircleCheck, Copy, KeyRound, LockKeyhole, MailCheck, Timer } from 'lucide-react';
+import { BookOpen, CircleCheck, Copy, KeyRound, LockKeyhole, MailCheck, Store, Timer } from 'lucide-react';
 import { api } from '../api.js';
 import { useAction, useLock, useTitle } from '../hooks.js';
 import { REVEAL, SWAP } from '../motion.js';
@@ -233,6 +233,11 @@ function SignInEmail({ request, onSent, onBack }) {
   );
 }
 
+const STARTS = [
+  { loadSample: true, title: 'Sample Business', detail: 'Start with sample customers, invoices and business records.', Icon: Store },
+  { loadSample: false, title: 'Empty Book', detail: 'Start fresh with your own business details.', Icon: BookOpen },
+];
+
 /**
  * `session.phoneStep` is false only on someone's own computer without an SMS service. The account is
  * then made after the email code.
@@ -314,33 +319,6 @@ function SignUp({ session, login, setLogin, onCreated }) {
     <AccessForm action={signUp}>
       <Steps current={1} phoneStep={phoneStep} />
       <Heading title="Create your account">Each account has its own private book.</Heading>
-      <fieldset className="choices">
-        <legend>How would you like to start?</legend>
-        <label className="choice">
-          <input
-            type="radio"
-            name="start"
-            checked={form.loadSample}
-            onChange={() => change({ loadSample: true })}
-          />
-          <span>
-            <strong>Sample Business</strong>
-            <small>Start with sample customers, invoices and business records.</small>
-          </span>
-        </label>
-        <label className="choice">
-          <input
-            type="radio"
-            name="start"
-            checked={!form.loadSample}
-            onChange={() => change({ loadSample: false })}
-          />
-          <span>
-            <strong>Empty Book</strong>
-            <small>Start fresh with your own business details.</small>
-          </span>
-        </label>
-      </fieldset>
       <TextField label="Full Name" value={form.fullName} onChange={(fullName) => change({ fullName })} error={fields.fullName} autoComplete="name" autoFocus />
       <TextField
         label="Email"
@@ -373,6 +351,17 @@ function SignUp({ session, login, setLogin, onCreated }) {
         error={fields.confirmPassword}
         autoComplete="new-password"
       />
+      <fieldset className="choices">
+        <legend>How would you like to start?</legend>
+        {STARTS.map(({ loadSample, title, detail, Icon }) => (
+          <label key={title} className="choice">
+            <Icon aria-hidden="true" />
+            <input type="radio" name="start" checked={form.loadSample === loadSample} onChange={() => change({ loadSample })} />
+            <strong>{title}</strong>
+            <small>{detail}</small>
+          </label>
+        ))}
+      </fieldset>
       {Object.keys(fields).length === 0 && <FormError error={signUp.error} />}
       <SubmitButton busy={signUp.busy} busyLabel="Sending the code">
         Create Account
