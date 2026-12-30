@@ -1,5 +1,5 @@
-// Made-up records for `npm run sample`, automated tests and database checks. The application itself
-// never loads them.
+// Made-up records for a new account that asks for them, `npm run sample`, automated tests and
+// database checks. They go only into an empty book, see server/services/sample.js.
 import { openBook } from '../../server/store.js';
 import { addDays, addMonths } from '../../shared/dates.js';
 import { gstinCheckCharacter } from '../../shared/gst.js';
@@ -10,6 +10,7 @@ import { createInvoice, cancelInvoice, getInvoice } from '../../server/services/
 import { createQuotation, setQuotationStatus } from '../../server/services/quotations.js';
 import { createCreditNote } from '../../server/services/creditNotes.js';
 import { recordPayment } from '../../server/services/payments.js';
+import { SAMPLE_GSTIN, SAMPLE_REASON } from '../../shared/sample.js';
 
 /** Made-up GSTINs: the format and checksum are valid, but the PAN inside is invented. */
 const fakeGstin = (stateCode, pan) => {
@@ -19,7 +20,7 @@ const fakeGstin = (stateCode, pan) => {
 
 const BUSINESS = {
   name: 'Sahyadri Office Supplies',
-  gstin: fakeGstin('27', 'ZZSFS0001Q'),
+  gstin: SAMPLE_GSTIN,
   address: 'Shop 4, Laxmi Market, Tilak Road',
   city: 'Pune',
   pincode: '411030',
@@ -354,6 +355,10 @@ async function copySample(db, today) {
 
 async function fillSample(db, today) {
   await db.transaction(async (tx) => {
+    // Checked inside the transaction, so that details typed in meanwhile are never replaced.
+    if (await tx.get('SELECT 1 FROM business UNION ALL SELECT 1 FROM customers UNION ALL SELECT 1 FROM items LIMIT 1')) {
+      throw new Error('The sample goes only into an empty book.');
+    }
     await saveBusiness(tx, BUSINESS);
     // One at a time, in this order: the ids and document numbers depend on it.
     const inOrder = async (entries, work) => {
@@ -374,7 +379,7 @@ async function fillSample(db, today) {
       lines: lines.map(([itemIndex, quantity, discount = percent(0)]) => {
         const { id: itemId, name: description, hsnSac, unit, pricePaise, rateBp } = items[itemIndex];
         const supplyClass = rateBp === 0 ? 'exempt' : '';
-        const confirmReason = 'Sample data only: this rate has not been checked';
+        const confirmReason = SAMPLE_REASON;
         return { itemId, description, hsnSac, unit, pricePaise, rateBp, supplyClass, confirmReason, qtyMilli: quantity * 1000, ...discount };
       }),
     });

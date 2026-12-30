@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.5.0
+
+No database is upgraded and no existing account or record changes. An older version can open the same data.
+
+### Sign up
+
+- **Fixed:** when the sample records could not be added, the new owner saw an error and never got the recovery code, although the account existed. The account, the recovery code and an empty book are now always complete, a message says what is missing, and **Add sample records** on the dashboard tries again without adding anything twice.
+- **Fixed:** if the answer of the database is lost while an account is saved, the app checks whether it was saved instead of leaving the owner without a recovery code. If it cannot tell, it says so and what to do.
+- **Fixed:** two people could sign up with the same unverified phone number at the same moment, and the first one lost it.
+- **Empty Book** is now chosen by default. **Sample Business** is the other choice.
+- A sample book says on every screen that its records are examples, and documents of the sample shop say so on screen, on paper and as a PDF. This includes sample books made with 1.4.0.
+- Phone numbers are verified whenever an SMS service is set up, and saved as unverified when none is, on a server too. The email address is always verified.
+- Limits on new accounts for each connection and for each day (`NEW_ACCOUNTS_PER_CONNECTION`, `NEW_ACCOUNTS_PER_DAY`), and on wrong sign-up codes. An IPv6 block counts as one connection.
+- Email addresses and phone numbers are removed from error messages before they are logged.
+
+### Items and invoices
+
+- **Find a code** in the item form searches common HSN and SAC codes by everyday words.
+- The rate catalogue now has 63 services, each with the serial number of its entry in Notification 11/2017-Central Tax (Rate). For 15 more it says why the rate has to be asked. The goods entries were compared again with the changes up to 1 November 2026; none of them changed.
+- The invoice editor says "Suggested by the rate catalogue" instead of "Rate verified". A rate that the owner confirmed stays marked as confirmed by the owner when the invoice is edited.
+- A warning when the invoice date is before the latest invoice of the same financial year, or in an earlier year, with the number it would get. Such an invoice is noted in the activity log. The numbering itself is unchanged.
+
+### Install
+
+- The app needs Node.js 22.14 or newer and now says so. With 22.9 to 22.13, which the README allowed, it stopped without any message.
+- `npm run smoke` checks an installed copy from the outside.
+- Tests run on GitHub for Linux and Windows, together with an install from the ZIP and the Docker image.
+- **Fixed:** buttons on the sign-in and sign-up screens showed three wrong characters instead of `…` while they were busy.
+- The documentation described phone codes on a server wrongly in several places.
+
+### Not verified
+
+- Nothing new was tested on Turso Cloud. Its client was tested with local files.
+- Fast2SMS was tested with a stand-in, not with real messages.
+
 ## 1.4.0
 
 **Before updating a server**, read [docs/RECOVERY.md](docs/RECOVERY.md#before-an-upgrade-and-how-to-go-back). Business databases go to version 7 and the login database to version 7. An older app refuses to open an upgraded database.
@@ -7,7 +42,7 @@
 ### Install and first use
 
 - `npm run sample` opens the app with a sample business and a month of invoices, in a folder of its own. It does not run on a server.
-- On your own computer you can sign up without an SMS service. The phone number is saved as unverified. A server still asks for a code by SMS.
+- On your own computer you can sign up without an SMS service. The phone number is saved as unverified. In this version a server still asked for a code by SMS; 1.5.0 changes that.
 - With Docker, sign-in codes appear in `docker compose logs app` until email is set up. The image itself still runs in production mode.
 - Without Docker the app now listens only on its own computer. `LISTEN_HOST` changes that.
 

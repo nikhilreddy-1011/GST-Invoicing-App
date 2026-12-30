@@ -1,6 +1,6 @@
 {
   "name": "gst-invoicing",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "GST invoicing for a small Indian business, with a monthly summary for GSTR-1 and GSTR-3B",
   "private": true,
   "type": "module",
@@ -8,13 +8,14 @@
     "node": "22.x"
   },
   "scripts": {
-    "setup": "npm ci --ignore-scripts && npm run build",
+    "setup": "node server/checkNode.js && npm ci --ignore-scripts && npm run build",
     "build": "vite build client",
     "start": "node --env-file-if-exists=.env server/index.js",
     "sample": "node scripts/sample.js",
     "dev:server": "node --watch --env-file-if-exists=.env server/index.js",
     "dev:client": "vite client",
     "test": "node --test \"tests/*.test.js\"",
+    "smoke": "node scripts/smoke-test.js",
     "release": "node scripts/release.js",
     "reset-password": "node --env-file-if-exists=.env scripts/reset-password.js",
     "set-email": "node --env-file-if-exists=.env scripts/set-email.js",

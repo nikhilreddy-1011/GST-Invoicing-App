@@ -1,4 +1,5 @@
-import { Link } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { CirclePlay, ExternalLink } from 'lucide-react';
 import { useTitle } from '../hooks.js';
 import { PageHeader, TableScroll } from '../components/display.jsx';
@@ -9,7 +10,7 @@ const VIDEO_URL = '';
 const START = [
   [<Link to="/settings">Enter your business details</Link>, 'Your GSTIN decides your state. Bank and UPI details are printed on invoices.'],
   [<Link to="/customers">Add your customers</Link>, 'Leave the GSTIN empty for a customer who is not registered.'],
-  [<Link to="/items">Add what you sell</Link>, 'Each item has an HSN or SAC code, a unit, a price and a GST rate.'],
+  [<Link to="/items">Add what you sell</Link>, 'Each item has an HSN or SAC code, a unit, a price and a GST rate. Find a code looks up common goods and services.'],
   [<Link to="/invoices/new">Create an invoice</Link>, 'Your own state as the place of supply gives CGST and SGST. Any other state gives IGST.'],
   ['Record payments', 'Open the invoice and choose Record payment. The dashboard then shows who still owes you.'],
 ];
@@ -31,6 +32,10 @@ const CORRECTIONS = [
 
 export function HelpPage() {
   useTitle('Help');
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView();
+  }, [hash]);
   return (
     <>
       <PageHeader title="Help" />
@@ -67,6 +72,31 @@ export function HelpPage() {
         </TableScroll>
       </section>
       <section className="card help-section">
+        <h2>Codes, rates and invoice dates</h2>
+        <p>
+          <strong>Find a code</strong>, when you add an item, searches a short list of common goods and services. Its rates come from the official
+          notifications, but they are suggestions: a rate is right only if the description fits what you sell.
+        </p>
+        <p>
+          For any other code or rate the invoice asks why you use it. Your answer is kept with the invoice, and the rate is marked with a star as confirmed by you.
+        </p>
+        <p>
+          Invoice numbers run in order through a financial year and are never used twice. If you choose a date before your latest invoice, the app warns you,
+          because the numbers then do not follow the dates. Agree with your accountant how you handle late invoices.
+        </p>
+      </section>
+      <section className="card help-section" id="sample">
+        <h2>Empty Book and Sample Business</h2>
+        <p>
+          An account starts with an <strong>Empty Book</strong> for your real business. Choose <strong>Sample Business</strong> at sign up if you only want to look
+          around: it comes with made-up customers, invoices, payments and notes. Every screen and every document of the sample says that it is one.
+        </p>
+        <p>
+          Do not use a sample account for real sales, because the made-up invoices stay in its figures. To start your own book, sign up again with another email
+          address. Or delete the sample account under <Link to="/settings?tab=login">Settings, Login</Link>, then sign up again and choose Empty Book.
+        </p>
+      </section>
+      <section className="card help-section">
         <h2>What this app does not do</h2>
         <p>
           It does not upload to the GST portal, make e-invoices or e-way bills, or track stock and purchases. It cannot invoice real estate and construction,
@@ -90,7 +120,7 @@ function VideoGuide() {
             Watch the video
           </a>
         ) : (
-          <p>The video is not here yet. The steps below cover the same things.</p>
+          <p>The video is still being made. Until it is here, the steps below cover the same things.</p>
         )}
       </div>
     </section>

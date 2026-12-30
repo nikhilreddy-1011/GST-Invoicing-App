@@ -43,11 +43,12 @@ A new service: in the dashboard choose **New > Blueprint** and pick the reposito
 | `MAIL_DOMAIN` | `gstinvoice.learniq.study` |
 | `APP_URL` | the Vercel address from step 1, without a slash at the end |
 | `RESEND_API_KEY` | your key, typed only into Render |
-| `SMS_PROVIDER` | `fast2sms` |
-| `FAST2SMS_API_KEY` | your key, typed only into Render |
-| `FAST2SMS_OTP_ID` | your Smart OTP template ID |
+| `SMS_PROVIDER` | optional: `fast2sms`. Leave it out to accept phone numbers as unverified |
+| `FAST2SMS_API_KEY` | only with `SMS_PROVIDER`: your key, typed only into Render |
+| `FAST2SMS_OTP_ID` | only with `SMS_PROVIDER`: your Smart OTP template ID |
+| `NEW_ACCOUNTS_PER_CONNECTION`, `NEW_ACCOUNTS_PER_DAY` | optional: limits on new accounts, 20 an hour and 100 a day if not set |
 
-Remove `DEMO_MODE`, `LOCAL_TEST_MODE` and `SMS_PROVIDER=mock` if they are there from an earlier version: the server refuses to start with them. For the Fast2SMS account see [Phone codes by SMS](../README.md#phone-codes-by-sms). Without the two values, the server runs but nobody can sign up or change a phone number.
+Remove `DEMO_MODE`, `LOCAL_TEST_MODE` and `SMS_PROVIDER=mock` if they are there from an earlier version: the server refuses to start with them. For the Fast2SMS account see [Phone codes by SMS](../README.md#phone-codes-by-sms). With `SMS_PROVIDER=fast2sms` and one of the two values missing, the server runs but nobody can sign up or change a phone number. Without `SMS_PROVIDER` people sign up with the email code alone, and their number shows as **Unverified**. `render.yaml` sets `SMS_PROVIDER=fast2sms` for a new service. If you do not use SMS, remove the variable in the Render dashboard.
 
 Do not set `PORT` (Render sets it) or `ADMIN_*`. `ALLOW_SIGN_UP=false` stops strangers from creating accounts, after you have made yours.
 
@@ -57,10 +58,12 @@ With local files (not on the free plan) the database is a folder, `accounts.db` 
 
 `vercel.json` passes `/api` on to one Render address. Check that it is the address of your service. After a change, commit, push and deploy both.
 
+Vercel may deploy a push to `main` by itself, but `render.yaml` turns automatic deploys off for the server. After each update deploy the server first, or right after the push. Until both have the same version, a new screen can offer something that the old server does not know, such as **Add sample records**. No record is lost or changed by that.
+
 ## 4. Check the live site
 
 1. `https://YOUR-VERCEL-ADDRESS/api/health` shows `"status":"ok"`.
-2. Sign up with your own email and phone, sign out, sign in with the emailed code. Both the email and the SMS must arrive.
+2. Sign up with your own email and phone, sign out, sign in with the emailed code. The email must arrive, and with `SMS_PROVIDER` set the SMS too.
 3. Use **Forgot password?**. The link must start with the Vercel address.
 4. Reload the page on `/invoices`.
 5. Make an invoice, open its PDF, then redeploy on Render. The invoice must still be there.
@@ -69,7 +72,7 @@ With local files (not on the free plan) the database is a folder, `accounts.db` 
 
 ## Rate limits behind Vercel and Render
 
-Requests go through Vercel and Render's own proxy before they reach the app. With `TRUST_PROXY=true` alone, the app may see Vercel's address for everyone, and then visitors share the limits for sign up, email and SMS. Do **not** fix this by raising `PROXY_HOPS`: the Render address is public, and anyone who calls it directly could then choose their own address and escape the limits.
+Requests go through Vercel and Render's own proxy before they reach the app. With `TRUST_PROXY=true` alone, the app may see Vercel's address for everyone, and then visitors share the limits for sign up, email, SMS and new accounts. Raise `NEW_ACCOUNTS_PER_CONNECTION` if many people sign up at the same time. Do **not** fix this by raising `PROXY_HOPS`: the Render address is public, and anyone who calls it directly could then choose their own address and escape the limits.
 
 The server has an opt-in fix. Set `PROXY_SECRET` (at least 32 random characters) on Render and make Vercel send the same value as the `x-proxy-secret` header. Only then is the visitor's address taken from `X-Forwarded-For`. Vercel cannot add a secret header with `rewrites`; it needs a [request header transform](https://vercel.com/docs/routing/rewrites) in `routes`, which replaces the `rewrites` and `headers` blocks of `vercel.json`. **That change has not been made or tested.** Try it on a preview deployment first. To see which address the app uses, set `LOG_CLIENT_IP=true` for a short time.
 

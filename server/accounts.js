@@ -87,7 +87,20 @@ export class AttemptLimiter {
 
   lockError(until, reason) {
     const seconds = Math.max(1, Math.ceil((until - this.now()) / 1000));
-    return new AppError(429, `${reason} Try again in ${plural(Math.ceil(seconds / 60), 'minute')}.`, {}, seconds);
+    const minutes = Math.ceil(seconds / 60);
+    const wait = minutes > 120 ? plural(Math.ceil(minutes / 60), 'hour') : plural(minutes, 'minute');
+    return new AppError(429, `${reason} Try again in ${wait}.`, {}, seconds);
+  }
+
+  /** Refuse when the count is used up, without counting anything. */
+  async assertOpen(key, reason) {
+    const current = await this.db.get('SELECT count, until FROM attempts WHERE key = ? AND until > ?', [key, this.now()]);
+    if (current && current.count >= this.max) throw this.lockError(current.until, reason);
+  }
+
+  /** Take back one attempt that turned out not to count. */
+  async giveBack(key) {
+    await this.db.run('UPDATE attempts SET count = count - 1 WHERE key = ? AND count > 0', [key]);
   }
 
   /**
@@ -345,8 +358,8 @@ export class Accounts {
   }
 
   /** Without SMS nobody can prove a number, so the first account that typed it in keeps it. */
-  async assertPhoneUnused(phone) {
-    if (await this.db.get('SELECT 1 FROM users WHERE phone = ?', [phone])) {
+  async assertPhoneUnused(phone, db = this.db) {
+    if (await db.get('SELECT 1 FROM users WHERE phone = ?', [phone])) {
       throw invalidField('phone', 'Another account here already uses this phone number.');
     }
   }
@@ -374,13 +387,40 @@ export class Accounts {
     await db.run('UPDATE users SET email = NULL WHERE email = ? AND email_verified_at IS NULL', [email]);
   }
 
-  /** Create an account whose email address is already confirmed. */
-  create({ username = `user-${randomBytes(12).toString('hex')}`, fullName = null, phone = null, phoneVerifiedBy = null, claim, email, passwordHash }) {
+  /**
+   * Create an account whose email address is already confirmed. The account, its database and its
+   * recovery code are saved together, or none of them is.
+   */
+  async create(person) {
     const recoveryCode = newRecoveryCode();
+    try {
+      return await this.insertAccount(person, recoveryCode);
+    } catch (error) {
+      if (error instanceof AppError || error.kind === 'constraint') throw error;
+      // A connection can be lost just after everything was saved. The new recovery code shows
+      // whether that happened. Nothing is written a second time.
+      const saved = await this.db
+        .get('SELECT id FROM users WHERE email = ? AND recovery_hash = ?', [person.email, hashRecoveryCode(recoveryCode)])
+        .catch(() => {
+          error.outcomeUnknown = true;
+        });
+      if (saved) return { userId: saved.id, recoveryCode };
+      // Sent, not answered and not there yet: it can still arrive.
+      if (error.commitUnknown) error.outcomeUnknown = true;
+      throw error;
+    }
+  }
+
+  insertAccount(
+    { username = `user-${randomBytes(12).toString('hex')}`, fullName = null, phone = null, phoneVerifiedBy = null, claim, email, passwordHash },
+    recoveryCode,
+  ) {
     return this.db.transaction(async (tx) => {
       await claim?.(tx);
       await this.checkIsFree({ username, email, phone }, 0, tx);
-      if (phone) await this.releaseUnproved(phone, tx);
+      // Checked again here, because two people can sign up with one unproved number at the same moment.
+      if (phone && !phoneVerifiedBy) await this.assertPhoneUnused(phone, tx);
+      else if (phone) await this.releaseUnproved(phone, tx);
       await this.releaseUnconfirmed(email, tx);
       const { lastInsertRowid } = await tx.run(
         `INSERT INTO users (id, username, full_name, phone, phone_verified_at, phone_verified_by, email, email_verified_at, password_hash, recovery_hash)

@@ -1,0 +1,111 @@
+# Runs for every change on main and every pull request. No job uses a secret, a real database or a
+# real email or SMS service, and nothing is deployed.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }}, Node.js ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # The oldest version that works, the current 22 and the next long-term version.
+        node: ['22.14.0', '22', '24']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install and build
+        run: npm run setup
+      - name: All tests
+        shell: bash
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=tests.tap "tests/*.test.js"
+      - name: No test was skipped
+        if: always()
+        shell: bash
+        run: |
+          grep -E '^# (tests|pass|fail|cancelled|skipped|todo) ' tests.tap | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qx '# skipped 0' tests.tap && grep -qx '# todo 0' tests.tap && grep -qx '# fail 0' tests.tap
+      - name: Use the installed app
+        run: npm run smoke
+
+  release-zip:
+    name: Install from the ZIP (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Make the ZIP as the release does
+        run: git archive --format=zip --prefix=gst-invoicing/ --output=../release.zip HEAD
+      # A folder with a space in its name, as people have.
+      - name: Unzip it into a new folder (Linux)
+        if: runner.os == 'Linux'
+        run: mkdir "../new owner" && unzip -q ../release.zip -d "../new owner"
+      - name: Unzip it into a new folder (Windows)
+        if: runner.os == 'Windows'
+        run: Expand-Archive -Path ../release.zip -DestinationPath "../new owner"
+      - name: Follow the README
+        working-directory: ../new owner/gst-invoicing
+        run: npm run setup
+      - name: Use the installed app
+        working-directory: ../new owner/gst-invoicing
+        run: npm run smoke
+
+  docker:
+    name: Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build and start as in the README
+        run: docker compose up -d --build --wait --wait-timeout 120
+      - name: Use the running app
+        run: node scripts/smoke-test.js --docker
+      - name: Records survive a new container
+        run: |
+          docker compose down
+          docker compose up -d --wait --wait-timeout 120
+          curl -fsS http://localhost:3000/api/session | tee session.json
+          grep -q '"hasAccounts":true' session.json
+      - name: The sample from the README starts
+        run: |
+          docker compose down
+          docker compose run -d --rm --service-ports --name sample app node scripts/sample.js
+          for i in $(seq 1 30); do curl -fsS http://localhost:3000/api/health && break; sleep 1; done
+          docker logs sample | grep 'Password sample-'
+          docker stop sample
+      - name: The image itself never prints codes
+        run: |
+          docker run -d --name server gst-invoicing:$(node -p "require('./package.json').version")
+          sleep 5
+          docker logs server | grep 'Set RESEND_API_KEY'
+          docker rm -f server
+      - name: Log of the app
+        if: failure()
+        run: docker compose logs app || true

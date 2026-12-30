@@ -29,6 +29,7 @@ import { getDashboard } from './services/dashboard.js';
 import * as quotations from './services/quotations.js';
 import * as reports from './services/reports.js';
 import { listActivity, record } from './services/activity.js';
+import { addSample, hasSample } from './services/sample.js';
 import { setLock } from './services/periodLock.js';
 import { csvFile, tableToCsv } from './services/tables.js';
 import { creditNotePdf, invoicePdf, quotationPdf, debitNotePdf, receiptPdf } from './services/pdf.js';
@@ -59,8 +60,9 @@ export function createApp({
   sms = noSms,
   smsDailyLimit = 100,
   proxySecret = null,
-  // False only on your own computer without an SMS service, see config.js.
+  // False when no SMS service is set up, see config.js. The number is then kept as unverified.
   requirePhone = true,
+  newAccountLimits,
 }) {
   const app = express();
   const invoiceEmails = new AttemptLimiter(accounts.db, { max: 50, lockMs: DAY_MS, now });
@@ -95,7 +97,7 @@ export function createApp({
     await accounts.db.get('SELECT 1');
     res.json({ status: 'ok', version: VERSION });
   });
-  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit, requirePhone };
+  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit, requirePhone, newAccountLimits };
   const access = addPublicRoutes(app, context);
 
   // Everything below needs a signed-in user.
@@ -148,7 +150,14 @@ export function createApp({
 
   app.get('/api/business', async (req, res) => {
     const business = await businessService.getBusiness(req.book.db);
-    res.json({ business, today: clock(), nextInvoice: await nextInvoiceNumber(req.book.db, business?.invoicePrefix ?? 'INV', clock()) });
+    const nextInvoice = await nextInvoiceNumber(req.book.db, business?.invoicePrefix ?? 'INV', clock());
+    res.json({ business, today: clock(), nextInvoice, sample: await hasSample(req.book.db) });
+  });
+  // For someone who chose the sample at sign up and did not get it, or wants to look around first.
+  app.post('/api/sample', async (req, res) => {
+    await addSample(req.book.db, clock());
+    logger.info('Sample records added', { userId: req.user.id });
+    res.status(204).end();
   });
   app.put('/api/business', async (req, res) => {
     res.json(await businessService.saveBusiness(req.book.db, v.parse(v.businessSchema, req.body)));
@@ -235,6 +244,10 @@ export function createApp({
     const invoice = await numbered(req, () => invoices.createInvoice(req.book.db, input, clock()));
     logger.info('Invoice created', { number: invoice.number });
     res.status(201).json(invoice);
+  });
+  app.get('/api/invoices/date-check', async (req, res) => {
+    const business = await businessService.getBusiness(req.book.db);
+    res.json(await invoices.checkInvoiceDate(req.book.db, v.parse(v.invoiceDateSchema, req.query), business?.invoicePrefix ?? 'INV'));
   });
   app.get('/api/invoices/:id', async (req, res) => res.json(await invoices.getInvoice(req.book.db, req.id, clock())));
   app.put('/api/invoices/:id', async (req, res) => {
@@ -537,7 +550,7 @@ function handleErrors(logger, accounts) {
   // Express recognises an error handler by its four parameters, so `next` stays although it is unused.
   return (error, req, res, next) => {
     if (res.headersSent) {
-      logger.error('Response failed', { requestId: req.requestId, error: error.message });
+      logger.error('Response failed', { requestId: req.requestId, error: scrub(error.message) });
       res.end();
       return;
     }

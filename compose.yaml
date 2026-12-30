@@ -1,7 +1,7 @@
 services:
   app:
     build: .
-    image: gst-invoicing:1.4.0
+    image: gst-invoicing:1.5.0
     restart: unless-stopped
     ports:
       # Only this computer can open the app. See "Use it from other computers" in the README.
@@ -14,6 +14,8 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ALLOW_SIGN_UP: ${ALLOW_SIGN_UP:-true}
+      NEW_ACCOUNTS_PER_CONNECTION: ${NEW_ACCOUNTS_PER_CONNECTION:-20}
+      NEW_ACCOUNTS_PER_DAY: ${NEW_ACCOUNTS_PER_DAY:-100}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       MAIL_DOMAIN: ${MAIL_DOMAIN:-}
       APP_URL: ${APP_URL:-}

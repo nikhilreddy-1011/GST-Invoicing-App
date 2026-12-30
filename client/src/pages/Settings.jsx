@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { DatabaseBackup, Download, ImageUp, Trash2 } from 'lucide-react';
-import { api } from '../api.js';
+import { api, BOOK_CHANGED } from '../api.js';
 import { useAction, useLoad, useTitle } from '../hooks.js';
 import { REVEAL, SWAP } from '../motion.js';
 import { Segmented } from '../components/Segmented.jsx';
@@ -286,6 +286,7 @@ function BackupSection() {
       throw error;
     }
     toast('Backup restored.');
+    window.dispatchEvent(new Event(BOOK_CHANGED));
     choose(null);
   });
   const choose = (next) => {

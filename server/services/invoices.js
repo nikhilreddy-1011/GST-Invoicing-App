@@ -2,7 +2,7 @@ import { conflict, invalid, invalidField, notFound } from '../errors.js';
 import { B2C_ADDRESS_LIMIT_PAISE } from '../../shared/gst.js';
 import { calculateInvoice } from '../../shared/tax.js';
 import { formatRupees } from '../../shared/money.js';
-import { financialYear } from '../../shared/dates.js';
+import { financialYear, formatDate } from '../../shared/dates.js';
 import { record } from './activity.js';
 import { receiptFor, saveReceipt } from '../recovery/numbering.js';
 import { requireBusiness } from './business.js';
@@ -20,7 +20,7 @@ import {
   toLine,
 } from './documentParts.js';
 import { goodsCategory, isOverseasOrSez, UNSUPPORTED } from '../../shared/support.js';
-import { takeNextNumber } from './numbering.js';
+import { nextInvoiceNumber, takeNextNumber } from './numbering.js';
 import { checkMonthIsOpen } from './periodLock.js';
 import { markInvoiced } from './quotations.js';
 import { Filter, likePattern, PAGE_SIZE } from './search.js';
@@ -216,6 +216,25 @@ async function insertLines(tx, invoiceId, lines) {
   await tx.batch(lines.map((line, index) => ({ sql, params: { ...line, invoiceId, position: index + 1 } })));
 }
 
+/**
+ * The latest invoice of the same financial year that is dated after `date`. With one, a new invoice on
+ * `date` gets a higher number than a later-dated invoice. Cancelled invoices count, they keep their number.
+ */
+const laterInvoice = (db, date, exceptId = 0) =>
+  db.get('SELECT number, invoice_date AS date FROM invoices WHERE fy = ? AND invoice_date > ? AND id <> ? ORDER BY invoice_date DESC, seq DESC LIMIT 1', [
+    financialYear(date),
+    date,
+    exceptId,
+  ]);
+
+/** What the owner should know about a date before saving: its series, and whether numbers follow dates. */
+export async function checkInvoiceDate(db, { date, except }, prefix) {
+  return await db.read(async (tx) => {
+    const { fy, number } = await nextInvoiceNumber(tx, prefix, date);
+    return { date, fy, nextNumber: number, laterInvoice: (await laterInvoice(tx, date, except)) ?? null };
+  });
+}
+
 /** Save an invoice. The server works out every amount itself and ignores totals sent by the browser. */
 export async function createInvoice(db, input, today) {
   return await db.transaction(async (tx) => {
@@ -223,6 +242,7 @@ export async function createInvoice(db, input, today) {
     if (done) return await getInvoice(tx, done, today);
     const { business, customer, lines, columns } = await prepare(tx, input, today);
 
+    const later = await laterInvoice(tx, input.invoiceDate);
     const { fy, seq, number } = await takeNextNumber(tx, 'invoice', business.invoicePrefix, input.invoiceDate);
     const { lastInsertRowid: invoiceId } = await tx.run(
       `INSERT INTO invoices (
@@ -239,7 +259,8 @@ export async function createInvoice(db, input, today) {
     await insertLines(tx, invoiceId, lines);
     await recordConfirmations(tx, 'invoice', invoiceId, number, lines);
     if (input.quotationId) await markInvoiced(tx, input.quotationId, invoiceId);
-    await record(tx, 'Invoice created', number, `${customer.name}, ${formatRupees(columns.total)}`);
+    const backdated = later ? `. Dated ${formatDate(input.invoiceDate)}, before ${later.number} of ${formatDate(later.date)}` : '';
+    await record(tx, 'Invoice created', number, `${customer.name}, ${formatRupees(columns.total)}${backdated}`);
     await saveReceipt(tx, 'invoice', invoiceId);
     return await getInvoice(tx, invoiceId, today);
   });

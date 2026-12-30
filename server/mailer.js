@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { Resend } from 'resend';
 import { codeEmail, resetEmail } from './emailTemplates.js';
 import { AppError } from './errors.js';
+import { scrub } from './books/secrets.js';
 
 /** The part of each sender address before the @. Used with Resend. */
 const SENDERS = { 'sign-up': 'auth', 'change-email': 'auth', login: 'login', security: 'security', invoice: 'billing' };
@@ -44,7 +45,7 @@ export class Mailer {
         await this.transport.sendMail({ from: this.from, ...message });
       }
     } catch (error) {
-      this.logger.error('An email could not be sent', { error: error.message });
+      this.logger.error('An email could not be sent', { error: scrub(error.message) });
       throw new AppError(502, 'The email could not be sent. Check the address and try again in a few minutes.');
     }
   }

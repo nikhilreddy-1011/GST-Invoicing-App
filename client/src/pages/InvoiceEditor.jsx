@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Plus, Trash2, UserPlus } from 'lucide-react';
-import { api } from '../api.js';
+import { AlertTriangle, ArrowRight, Plus, Trash2, UserPlus } from 'lucide-react';
+import { api, query } from '../api.js';
 import { keyedSender } from '../requestKeys.js';
 import { useAction, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
@@ -10,7 +10,7 @@ import { Dialog } from '../components/Dialog.jsx';
 import { Empty, Loaded, PageHeader, TableScroll } from '../components/display.jsx';
 import { Field, FormError, ScaledInput, SelectField, StateField, TextField } from '../components/forms.jsx';
 import { CustomerForm } from './Customers.jsx';
-import { addDays, formatDate } from '../../../shared/dates.js';
+import { addDays, financialYear, formatDate, isRealDate } from '../../../shared/dates.js';
 import { ratesFor, stateName, stateTaxName, SUPPLY_CLASSES, UNITS } from '../../../shared/gst.js';
 import { formatAmount, formatRate, formatRupees } from '../../../shared/money.js';
 import { calculateInvoice } from '../../../shared/tax.js';
@@ -43,7 +43,7 @@ const KINDS = {
     first: { key: 'invoiceDate', label: 'Invoice date' },
     last: { key: 'dueDate', label: 'Due date' },
     note: (business) =>
-      `The next number is ${business.nextInvoice.number}. You can edit an invoice until a payment, credit note or debit note is recorded on it.`,
+      `An invoice dated today gets the number ${business.nextInvoice.number}. You can edit an invoice until a payment, credit note or debit note is recorded on it.`,
   },
   quotation: {
     name: 'Quotation',
@@ -86,8 +86,6 @@ function EditorPage({ kind, title, source, editing = false, quotationId = null }
   const customers = useLoad('/customers');
   const items = useLoad('/items');
   const original = useLoad(source);
-  // Newest first, so the first row tells whether a date falls before an invoice already issued.
-  const issued = useLoad(kind === KINDS.invoice ? '/invoices' : null);
 
   const editor = (document) => (
     <Loaded state={customers}>
@@ -99,7 +97,6 @@ function EditorPage({ kind, title, source, editing = false, quotationId = null }
               business={business.data.business}
               today={business.data.today}
               note={editing && kind === KINDS.invoice ? 'The invoice keeps its number. The earlier version is kept in its history.' : kind.note(business.data)}
-              latestDate={issued.data?.rows[0]?.invoiceDate ?? ''}
               customers={customerList}
               reloadCustomers={customers.reload}
               items={itemList}
@@ -139,7 +136,7 @@ function BusinessMissing() {
   );
 }
 
-function Editor({ kind, business, today, note, latestDate, customers, reloadCustomers, items, original, editing, quotationId }) {
+function Editor({ kind, business, today, note, customers, reloadCustomers, items, original, editing, quotationId }) {
   const revising = editing && kind === KINDS.invoice;
   const { first, last } = kind;
   const navigate = useNavigate();
@@ -179,6 +176,8 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
             confirmReason: editing || quotationId ? confirmReason : '',
             // Entered before the catalogue: the server leaves it alone while these stay the same.
             kept: editing && !rateBasis ? { description, hsnSac, rateBp, supplyClass } : null,
+            // Confirmed by hand on this invoice: it stays so while these stay the same.
+            confirmed: editing && rateBasis === 'confirmed' ? { description, hsnSac, rateBp, supplyClass } : null,
           }),
         )
       : [newLine()],
@@ -218,7 +217,7 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
   const onDocument = preview.lines.reduce((sum, line) => sum + line.invoiceDiscount, 0);
 
   const save = useAction(async () => {
-    const input = { ...form, lines: lines.map(({ key: _key, kept: _kept, ...line }) => line) };
+    const input = { ...form, lines: lines.map(({ key: _key, kept: _kept, confirmed: _confirmed, ...line }) => line) };
     if (quotationId) input.quotationId = quotationId;
     if (revising) Object.assign(input, { reason, revision: original.revision });
     const saved = editing ? await api.put(`${kind.path}/${original.id}`, input) : await keyed(input, (key) => api.post(kind.path, input, key));
@@ -312,11 +311,6 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
             value={form[first.key]}
             onChange={(value) => change({ [first.key]: value, [last.key]: value ? addDays(value, business.paymentDays) : form[last.key] })}
             error={fields[first.key]}
-            hint={
-              !editing && latestDate && form[first.key] && form[first.key] < latestDate
-                ? `Check this: you already have an invoice dated ${formatDate(latestDate)}, so numbers would not follow dates.`
-                : undefined
-            }
           />
           <TextField
             label={last.label}
@@ -326,6 +320,7 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
             onChange={(value) => change({ [last.key]: value })}
             error={fields[last.key]}
           />
+          {kind === KINDS.invoice && <DateNotes date={form.invoiceDate} today={today} except={revising ? original.id : 0} />}
           <TextField
             label="Delivery address"
             optional
@@ -474,6 +469,39 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
   );
 }
 
+/**
+ * Says when a date breaks the order of the invoice numbers, or belongs to another year's series. It
+ * stops nobody: whether the date is right is for the owner and their accountant to decide.
+ */
+function DateNotes({ date, today, except }) {
+  const valid = isRealDate(date) && date <= today;
+  const check = useLoad(valid ? `/invoices/date-check${query({ date, except: except || '' })}` : null);
+  const found = valid && check.data?.date === date ? check.data : null;
+  const later = found?.laterInvoice;
+  const otherYear = found && !except && financialYear(date) !== financialYear(today);
+  if (!later && !otherYear) return null;
+  return (
+    <div className="date-note" role="status">
+      <AlertTriangle aria-hidden="true" />
+      <div>
+        {later && (
+          <p>
+            <strong>This date is earlier than your latest invoice.</strong> {later.number} is dated {formatDate(later.date)}.{' '}
+            {except ? 'This invoice keeps its number' : `This invoice would get ${found.nextNumber}`}, so the numbers would not follow the dates. You can still
+            save it. If you are not sure, ask your accountant first.
+          </p>
+        )}
+        {otherYear && (
+          <p>
+            <strong>This date is in financial year 20{found.fy}.</strong> The invoice takes the next number of that year, {found.nextNumber}. If the returns for
+            that month are filed, ask your accountant first.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Shows where the goods go and which tax that means. It changes as soon as the state does. */
 function TaxRoute({ from, to }) {
   const isInterState = from !== to;
@@ -507,8 +535,11 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
     .map(errorFor)
     .filter(Boolean);
   const unchanged = line.kept && Object.entries(line.kept).every(([name, value]) => line[name] === value);
+  const confirmedBefore = line.confirmed && Object.entries(line.confirmed).every(([name, value]) => line[name] === value);
   // Nothing to say about a line until it has a code.
   const assessment = /^(\d{4}|\d{6}|\d{8})$/.test(line.hsnSac) && !unchanged ? assessLine({ ...line, taxable: amounts.taxable, qtyMilli: line.qtyMilli ?? 0 }, date) : null;
+  // Also when the server asks for a reason although this screen did not expect it.
+  const asksReason = !unchanged && (assessment?.status === 'unverified' || confirmedBefore || Boolean(errorFor('confirmReason')));
   const errorId = `line-${line.key}-errors`;
   const control = (name, label) => ({
     'aria-label': `${label}, ${position}`,
@@ -624,23 +655,23 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
           )}
         </td>
       </tr>
-      {(unchanged || assessment?.status === 'verified') && (
+      {(unchanged || (assessment?.status === 'verified' && !asksReason)) && (
         <tr className="rate-status">
           <td colSpan={10}>
             <div>
               {unchanged
                 ? 'Entered before the rate catalogue. It stays as it is unless you change it.'
-                : `Rate verified: ${assessment.rule.condition} (${assessment.rule.source}). Check that this describes your item.`}
+                : `Suggested by the rate catalogue: ${assessment.rule.condition} (${assessment.rule.source}). Use it only if this describes your item.`}
             </div>
           </td>
         </tr>
       )}
-      {assessment?.status === 'unverified' && (
+      {asksReason && (
         <tr className="rate-status unverified">
           <td colSpan={10}>
             <label>
-              Not verified for code {line.hsnSac}. {assessment.hint} Check with your accountant and write why you are using this rate. It is
-              saved permanently as confirmed by you.
+              {confirmedBefore ? `You confirmed this rate for code ${line.hsnSac}.` : `The catalogue does not know this rate for code ${line.hsnSac}.`}{' '}
+              {assessment?.hint} Check with your accountant and write why you are using this rate. It is saved permanently as confirmed by you.
               <input
                 value={line.confirmReason}
                 maxLength={300}

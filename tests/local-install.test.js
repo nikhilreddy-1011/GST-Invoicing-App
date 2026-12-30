@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { getWhenReady, api } from '../client/src/api.js';
 import { Accounts } from '../server/accounts.js';
+import { nodeProblem } from '../server/checkNode.js';
 import { loadConfig } from '../server/config.js';
 import { hashPassword } from '../server/passwords.js';
 import { monthlySummary } from '../server/services/summary.js';
@@ -17,6 +18,11 @@ import { OWNER, startApp, TODAY } from './helpers.js';
 const SERVERS = [{ NODE_ENV: 'production' }, { TRUST_PROXY: 'true' }, { RENDER: 'true', DATA_DIR: '/var/data/x' }, { VERCEL: '1' }, { KUBERNETES_SERVICE_HOST: '1' }];
 
 describe('Settings of a local copy', () => {
+  it('explains which version of Node.js is needed, instead of crashing', () => {
+    for (const version of ['v18.20.0', 'v22.9.0', 'v22.13.1']) assert.match(nodeProblem(version), /needs Node\.js 22\.14 or newer/, version);
+    for (const version of ['v22.14.0', 'v22.24.0', 'v24.1.0', process.version]) assert.equal(nodeProblem(version), '', version);
+  });
+
   it('requires a phone code only when SMS is configured', () => {
     assert.equal(loadConfig({}).requirePhone, false);
     assert.equal(loadConfig({ SMS_PROVIDER: 'fast2sms' }).requirePhone, true);

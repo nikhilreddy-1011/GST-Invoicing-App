@@ -119,6 +119,11 @@ export function assessLines(lines, date, previous = []) {
     if (line.rateBp === 0 && !line.supplyClass) {
       fields[`lines.${index}.supplyClass`] = 'Choose whether this is nil rated, exempt or not under GST.';
     }
+    // What the owner confirmed on an earlier version stays confirmed by the owner, also when the
+    // catalogue has learned the code since.
+    if (before?.rateBasis === 'confirmed' && before.confirmReason) {
+      return { ...line, ruleId: '', catalogueVersion: before.catalogueVersion, rateBasis: 'confirmed', confirmReason: (line.confirmReason ?? '').trim().length >= MIN_REASON ? line.confirmReason.trim() : before.confirmReason };
+    }
     const { status, rule, hint } = assessLine(line, date);
     if (status === 'verified') {
       return { ...line, ruleId: rule.id, catalogueVersion: CATALOGUE_VERSION, rateBasis: 'catalogue', confirmReason: '' };

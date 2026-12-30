@@ -4,6 +4,7 @@ import { formatDate } from '../../../shared/dates.js';
 import { COPY_LABELS, documentTitle, taxByRate, upiLink } from '../../../shared/documents.js';
 import { stateLabel, stateTaxName } from '../../../shared/gst.js';
 import { formatAmount, formatQuantity, formatRate, formatRupees } from '../../../shared/money.js';
+import { isSampleSupplier, SAMPLE_MARK } from '../../../shared/sample.js';
 import { amountInWords } from '../../../shared/words.js';
 
 /** An invoice as it looks on paper. The same markup is shown on screen and printed. */
@@ -131,6 +132,7 @@ function Paper({ base, title, copy, document, total: [totalLabel, total], facts,
         <div className="paper-title">
           {title}
           {copy && <small>{copy}</small>}
+          {isSampleSupplier(supplier) && <small className="sample-mark">{SAMPLE_MARK}</small>}
         </div>
       </header>
 

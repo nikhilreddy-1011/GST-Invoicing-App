@@ -81,6 +81,11 @@ export function loadConfig(env = process.env) {
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smsDailyLimit = Number(env.SMS_DAILY_LIMIT || 100);
   if (!Number.isInteger(smsDailyLimit) || smsDailyLimit < 1) throw new Error('SMS_DAILY_LIMIT must be a whole number of at least 1.');
+  const wholeNumber = (name, fallback) => {
+    const value = Number(env[name] || fallback);
+    if (!Number.isInteger(value) || value < 1) throw new Error(`${name} must be a whole number of at least 1.`);
+    return value;
+  };
   const smtpPort = Number(env.SMTP_PORT || 587);
   const smsProvider = env.SMS_PROVIDER || null;
   if (![null, 'fast2sms'].includes(smsProvider)) throw new Error('SMS_PROVIDER must be fast2sms.');
@@ -110,11 +115,13 @@ export function loadConfig(env = process.env) {
     admin: admin ? { username: env.ADMIN_USERNAME, email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD } : null,
     allowSignUp: env.ALLOW_SIGN_UP !== 'false',
     smsDailyLimit,
+    // How many accounts may be made in an hour from one connection, and in a day by everyone together.
+    newAccountLimits: { perConnection: wholeNumber('NEW_ACCOUNTS_PER_CONNECTION', 20), perDay: wholeNumber('NEW_ACCOUNTS_PER_DAY', 100) },
     // The address in password links. It is never taken from a request, which anyone can forge.
     appUrl: address,
     proxySecret,
-    // On your own computer nobody can sign up as someone else, so without an SMS service the phone
-    // number is saved as unverified. Verification is required when SMS is configured.
+    // With an SMS service every new account proves its phone number. Without one nobody can, so the
+    // number is kept as unverified and does not work for sign in. The email code is always needed.
     requirePhone: Boolean(smsProvider),
     // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
     sms: {

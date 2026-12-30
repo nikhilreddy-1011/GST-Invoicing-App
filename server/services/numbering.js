@@ -72,5 +72,6 @@ export async function nextInvoiceNumber(db, prefix, date) {
   const fy = financialYear(date);
   const last = (await db.get("SELECT last_seq FROM counters WHERE document = 'invoice' AND fy = ?", [fy]))?.last_seq ?? 0;
   const started = Boolean(await db.get('SELECT 1 FROM invoices WHERE fy = ? LIMIT 1', [fy]));
-  return { fy, seq: last + 1, number: formatNumber(prefix, fy, last + 1), started };
+  const series = (await db.get("SELECT prefix FROM recovery_series WHERE document = 'invoice'"))?.prefix ?? prefix;
+  return { fy, seq: last + 1, number: formatNumber(series, fy, last + 1), started };
 }

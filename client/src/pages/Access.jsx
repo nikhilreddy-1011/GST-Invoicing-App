@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useAnimate } from 'motion/react';
 import { BookOpen, CircleCheck, Copy, KeyRound, LockKeyhole, MailCheck, Store, Timer } from 'lucide-react';
 import { api } from '../api.js';
@@ -43,7 +43,12 @@ export function AccessPage({ session, onDone, notice }) {
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={step} {...SWAP}>
               {step === 'sign-in' && <SignIn {...{ login, setLogin, onDone }} notice={message} onForgot={() => setMode('recover')} />}
-              {step === 'sign-up' && <SignUp {...{ session, login, setLogin }} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
+              {step === 'sign-up' && (
+                <SignUp
+                  {...{ session, login, setLogin }}
+                  onCreated={(created) => setRecovery({ code: created.recoveryCode, signedIn: created.signedIn !== false, isNew: true, sample: created.sample })}
+                />
+              )}
               {step === 'recover' && (
                 <Recover {...{ login, setLogin }} onRecovered={(code) => setRecovery({ code, signedIn: false })} onBack={() => setMode('sign-in')} />
               )}
@@ -56,7 +61,7 @@ export function AccessPage({ session, onDone, notice }) {
                     if (recovery.signedIn) return onDone();
                     setRecovery(null);
                     setMode('sign-in');
-                    return setMessage('Password updated. Sign in with your new password.');
+                    return setMessage(recovery.isNew ? 'Your account is ready. Sign in to open it.' : 'Password updated. Sign in with your new password.');
                   }}
                 />
               )}
@@ -234,19 +239,19 @@ function SignInEmail({ request, onSent, onBack }) {
 }
 
 const STARTS = [
-  { loadSample: true, title: 'Sample Business', detail: 'Start with sample customers, invoices and business records.', Icon: Store },
-  { loadSample: false, title: 'Empty Book', detail: 'Start fresh with your own business details.', Icon: BookOpen },
+  { loadSample: false, title: 'Empty Book', detail: 'For your real business. Start with your own details.', Icon: BookOpen },
+  { loadSample: true, title: 'Sample Business', detail: 'To look around. Comes with made-up customers and invoices.', Icon: Store },
 ];
 
 /**
- * `session.phoneStep` is false only on someone's own computer without an SMS service. The account is
- * then made after the email code.
+ * `session.phoneStep` is false when no SMS service is set up. The account is then made after the email
+ * code, and the phone number stays unverified.
  */
 function SignUp({ session, login, setLogin, onCreated }) {
   useTitle('Sign up');
   const phoneStep = session.phoneStep !== false;
   const isEmail = login.includes('@');
-  const [form, setForm] = useState({ fullName: '', email: isEmail ? login : '', phone: isEmail ? '' : login, password: '', confirmPassword: '', loadSample: true });
+  const [form, setForm] = useState({ fullName: '', email: isEmail ? login : '', phone: isEmail ? '' : login, password: '', confirmPassword: '', loadSample: false });
   const [request, setRequest] = useState(null);
   // After the email code: the SMS code that was sent to the new number.
   const [sms, setSms] = useState(null);
@@ -260,6 +265,18 @@ function SignUp({ session, login, setLogin, onCreated }) {
   const startOver = () => {
     setRequest(null);
     setSms(null);
+  };
+
+  /** The step that can make the account. If its answer is lost, the account may exist already. */
+  const finish = async (path, body) => {
+    try {
+      return await api.post(path, body);
+    } catch (error) {
+      if (error.status === 0 || error.starting) {
+        error.message = 'The answer of the server did not arrive. Your account may be ready: try to sign in before you sign up again.';
+      }
+      throw error;
+    }
   };
 
   if (phoneStep && session.sendsSms === false) {
@@ -283,7 +300,7 @@ function SignUp({ session, login, setLogin, onCreated }) {
           sms
           request={sms}
           submitLabel="Verify & Create Account"
-          onConfirm={async (code) => onCreated((await api.post('/sign-up/phone', { challenge: sms.challenge, code })).recoveryCode)}
+          onConfirm={async (code) => onCreated(await finish('/sign-up/phone', { challenge: sms.challenge, code }))}
         />
         <button type="button" className="link access-back" onClick={startOver}>
           Start again
@@ -303,8 +320,8 @@ function SignUp({ session, login, setLogin, onCreated }) {
           email={form.email}
           submitLabel={phoneStep ? 'Verify Email' : 'Verify & Create Account'}
           onConfirm={async (code) => {
-            const answer = await api.post('/sign-up/confirm', { challenge: request.challenge, code });
-            if (answer.recoveryCode) onCreated(answer.recoveryCode);
+            const answer = await finish('/sign-up/confirm', { challenge: request.challenge, code });
+            if (answer.recoveryCode) onCreated(answer);
             else setSms(answer);
           }}
         />
@@ -340,7 +357,7 @@ function SignUp({ session, login, setLogin, onCreated }) {
           setLogin(phone);
         }}
         error={fields.phone}
-        hint={phoneStep ? 'An Indian mobile number. We send it a code by SMS.' : 'An Indian mobile number.'}
+        hint={phoneStep ? 'An Indian mobile number. We send it a code by SMS.' : 'An Indian mobile number. It is saved as unverified, so sign in with your email.'}
         autoComplete="tel"
       />
       <NewPasswordField label="Password" value={form.password} onChange={(password) => change({ password })} error={fields.password} person={form} />
@@ -611,14 +628,20 @@ function ResetByRecoveryCode({ login, setLogin, onRecovered }) {
 }
 
 /** Shown once, straight after an account gets a new recovery code. */
-function SaveCode({ code, signedIn, onDone }) {
+function SaveCode({ code, signedIn, isNew, sample, onDone }) {
   useTitle('Your recovery code');
   return (
     <div>
       <Heading title="Save your recovery code">
-        If you forget your password and cannot open your email, this code lets you choose a new one. It is shown only now.
+        {isNew && 'Your account is ready. '}If you forget your password and cannot open your email, this code lets you choose a new one. It is shown only now.
       </Heading>
       <RecoveryCode code={code} />
+      {sample === 'failed' && (
+        <p className="info-note" role="status">
+          The sample records could not be added, so your book is empty. Nothing else is missing. You can add them on the dashboard, or start with your own
+          details.
+        </p>
+      )}
       <button type="button" className="button primary wide" onClick={onDone} autoFocus>
         {signedIn ? 'I saved it, open my book' : 'I saved it, go to sign in'}
       </button>
@@ -690,7 +713,7 @@ export function SubmitButton({ lock, busy, busyLabel, children }) {
   const locked = lock?.secondsLeft > 0;
   let label = children;
   if (locked) label = `Try again in ${clockTime(lock.secondsLeft)}`;
-  else if (busy) label = `${busyLabel}â€¦`;
+  else if (busy) label = `${busyLabel}…`;
   return (
     <button type="submit" className="button primary wide" disabled={busy || locked}>
       {busy && <span className="spinner" aria-hidden="true" />}

@@ -1,4 +1,4 @@
-﻿import { z } from 'zod';
+import { z } from 'zod';
 import { financialYearRange, isRealDate, PERIOD } from '../shared/dates.js';
 import { gstinProblem, isStateCode, UNITS } from '../shared/gst.js';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from '../shared/password.js';
@@ -276,6 +276,7 @@ export const invoiceSchema = z.object({
   dueDate: date('a due date'),
   quotationId: z.number().int().positive().nullable().default(null),
 });
+export const invoiceDateSchema = z.object({ date: date('an invoice date'), except: z.coerce.number().int().min(0).default(0) });
 export const invoiceUpdateSchema = invoiceSchema.extend({
   reason: required('a reason for the change', 300),
   revision: z.number().int().min(0),

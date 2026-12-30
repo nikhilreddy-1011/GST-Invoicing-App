@@ -47,7 +47,10 @@ export const scrub = (text) =>
   String(text ?? '')
     .replaceAll(/\b(?:libsql|https?|wss?):\/\/[^\s'"]+/gi, '<address>')
     .replaceAll(/[\w.-]+\.turso\.io/gi, '<address>')
-    .replaceAll(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '<token>');
+    .replaceAll(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, '<token>')
+    // Mail servers and databases can repeat what was sent to them. Customers' details stay out of the log.
+    .replaceAll(/[\w.+-]+@[\w-]+(?:\.[\w-]+)*/g, '<email>')
+    .replaceAll(/(?:\+91[\s-]?|\b)[6-9]\d{4}[\s-]?\d{5}\b/g, '<phone>');
 
 /** `scrub`, and also every address, host and token that the caller knows. */
 export function redact(text, databases) {

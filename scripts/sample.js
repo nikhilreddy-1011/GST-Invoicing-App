@@ -3,6 +3,7 @@
 // The records are made up and are kept in a folder of their own, data-sample. Your real books are
 // never opened, and nothing is sent: the settings for email, SMS and Turso are not read. Delete
 // the data-sample folder to start again with fresh sample records.
+import '../server/checkNode.js';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { hostingPlatform, loadConfig, ROOT } from '../server/config.js';

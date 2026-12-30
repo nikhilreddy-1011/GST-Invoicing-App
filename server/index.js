@@ -1,3 +1,4 @@
+import './checkNode.js';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { Accounts } from './accounts.js';
@@ -52,9 +53,9 @@ async function main() {
   setInterval(() => tidy().catch((error) => logger.warn('The daily tidy-up failed', { reason: scrub(error.message) })), 24 * 60 * 60 * 1000).unref();
   await createAccountFromEnvironment(accounts, config);
 
-  const { trustProxy, allowSignUp, appUrl, logClientIp, smsDailyLimit, proxySecret, requirePhone } = config;
+  const { trustProxy, allowSignUp, appUrl, logClientIp, smsDailyLimit, proxySecret, requirePhone, newAccountLimits } = config;
   const sms = createSms(config.sms, { logger });
-  const app = createApp({ accounts, mailer, logger, trustProxy, allowSignUp, appUrl, logClientIp, sms, smsDailyLimit, proxySecret, requirePhone });
+  const app = createApp({ accounts, mailer, logger, trustProxy, allowSignUp, appUrl, logClientIp, sms, smsDailyLimit, proxySecret, requirePhone, newAccountLimits });
   const server = app.listen({ port: config.port, host: config.host }, (error) => {
     if (error) {
       const reason = error.code === 'EADDRINUSE' ? `Port ${config.port} is already in use. Set PORT to another number.` : error.message;
@@ -65,8 +66,7 @@ async function main() {
     logger.info(config.turso ? 'Business records are kept in Turso' : 'Business records are kept in SQLite files in the data folder');
     if (!mailer.usable) logger.warn('Set RESEND_API_KEY. Until then nobody can sign up or sign in, because the app cannot send codes');
     else if (!mailer.sends) logger.warn('Email is not set up. Confirmation codes appear here in the terminal');
-    else if (!config.sms.provider && !requirePhone) logger.info('SMS is not set up. New accounts keep their phone number as unverified');
-    else if (!config.sms.provider) logger.warn('SMS_PROVIDER is not set, so no phone number can be verified and nobody can sign up');
+    else if (!config.sms.provider) logger.info('SMS is not set up. New accounts keep their phone number as unverified');
     else if (!config.sms.apiKey || !config.sms.otpId) logger.warn('Set FAST2SMS_API_KEY and FAST2SMS_OTP_ID. Until then no phone number can be verified');
   });
 

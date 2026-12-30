@@ -18,6 +18,7 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 | `server/validation.js` | The shape of every input, with the message for each mistake |
 | `server/services/` | The business logic and SQL, one file for each subject |
 | `server/accounts.js`, `accounts.sql` | Logins: recovery codes, the lock, and finding each account's book |
+| `server/checkNode.js` | Explains which Node.js version is needed, before the database library can crash |
 | `server/passwords.js` | Hashes and checks passwords |
 | `server/emailCodes.js`, `server/mailer.js` | The 6-digit codes, and sending mail |
 | `server/auth.js` | The session cookie |
@@ -47,9 +48,15 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 4. `POST /api/sign-up/phone` lets the provider check the SMS code. The app stores neither the code nor a hash of it.
 5. Only now is the account created, in one transaction that also uses up the request. The checks for a free email and number run again, and `UNIQUE` in the database is the final guard.
 
-On someone's own computer without an SMS service (`requirePhone` in `config.js` is false) step 3 makes the account itself, and the number stays unproved. `config.js` never allows this on a server.
+Without an SMS service (`requirePhone` in `config.js` is false) step 3 makes the account itself, and the number stays unproved. This is the same on a server. The first account that types in such a number keeps it.
 
-A number is proved when `phone_verified_at` is set and, `phone_verified_by` is `fast2sms`. An unproved number is released to whoever proves it. `POST /api/phone` (password needed) and `/api/phone/verify` add or change a number; the old one stays until the new one is proved.
+**When something fails.** The account, its database and the hash of its recovery code are saved in one transaction, so there is never one without the others. If the answer of the database is lost, `Accounts.create` looks for the new recovery hash: if it is there, the account was saved and the sign up goes on. After that nothing may keep the recovery code from the owner. A session or a sample that cannot be made is logged and reported in the answer (`signedIn`, `sample`), and the answer is still a success.
+
+**The sample.** `addSample` in `services/sample.js` fills only an unused book, in one transaction (one batch on Turso), so a second try can add nothing twice. `hasSample` recognises such a book for good by the reasons in `rate_confirmations`, a table from which nothing can be removed. `shared/sample.js` has the mark for documents.
+
+**Limits.** `AttemptLimiter` counts new accounts for each connection and for the day before one is made, and gives the count back if it was not made. `connectionKey` counts an IPv6 block as one connection.
+
+A number is proved when `phone_verified_at` is set and `phone_verified_by` is `fast2sms`. An unproved number is released to whoever proves it. `POST /api/phone` (password needed) and `/api/phone/verify` add or change a number; the old one stays until the new one is proved.
 
 Fast2SMS checks the latest code sent to a number, so `phone_codes` holds at most one waiting request per number.
 
@@ -80,6 +87,10 @@ There are no fixed codes. The tests read the real codes from a fake mail transpo
 **Refunds are separate from credit notes.** A credit note lowers what is owed. A refund records money actually returned, never more than the customer has overpaid or the note is worth.
 
 **GST rates have dates.** `RATE_RULES` in `shared/gst.js` says which rates a document of a given date and HSN code may use. Each line stores its own rate, so changing the list never changes an old invoice.
+
+**The catalogue suggests, the owner decides.** `shared/catalogue.js` holds the rates that were read in the notifications. `assessLines` stores for each line whether its rate came from there (`catalogue`) or was confirmed with a reason (`confirmed`). What the owner confirmed stays so when the invoice is edited, also if the catalogue has learned the code since. `ASK_FIRST` lists services whose rate depends on facts the app does not record. To add an entry, read the notification itself, name its serial number in `source`, and change `CATALOGUE_VERSION` and `CATALOGUE_CHECKED`.
+
+**A backdated invoice is a warning, not an error.** Numbers follow the order in which invoices are made, within the financial year of their date. `checkInvoiceDate` tells the editor about a later-dated invoice, and `createInvoice` writes it into the activity log. Whether the date is right is not a question for software.
 
 **Invoices keep a copy of both parties.** `supplier_json` and `customer_json` hold the details from the day of issue. Changing an address later does not change an old invoice.
 
@@ -114,6 +125,7 @@ There are no fixed codes. The tests read the real codes from a fake mail transpo
 | GSTIN format and checksum | `gstinProblem` in `shared/gst.js` |
 | Invoice number of at most 16 characters, unique in a financial year (rule 46) | `services/numbering.js` |
 | Buyer's address needed from ₹50,000 for an unregistered buyer (rule 46) | `createInvoice` |
+| Suggested HSN and SAC codes and rates, with their notification | `shared/catalogue.js` |
 | Large inter-state B2C sales listed one by one above ₹1 lakh | `largeB2cLimitPaise` in `shared/gst.js` |
 | Bill of supply when nothing is taxed (rule 49), invoice-cum-bill of supply for mixed sales to unregistered buyers (rule 46A) | `documentTitle` in `shared/documents.js` |
 | Credit note until 30 November after the financial year (section 34) | `creditNoteDeadline` in `shared/dates.js` |

@@ -19,12 +19,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { api, SIGNED_OUT } from './api.js';
+import { api, BOOK_CHANGED, SIGNED_OUT } from './api.js';
 import { useLoad, useTitle } from './hooks.js';
 import { SCREEN } from './motion.js';
 import { Brand } from './components/Brand.jsx';
 import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { Empty, Loaded, Skeleton } from './components/display.jsx';
+import { SampleNote } from './components/SampleNote.jsx';
 import { QuickSearch } from './components/QuickSearch.jsx';
 import { AccessPage } from './pages/Access.jsx';
 import { ResetPasswordPage } from './pages/ResetPassword.jsx';
@@ -122,6 +123,13 @@ function Shell({ name, onSignOut }) {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const book = useLoad('/business');
+  const { reload: reloadBook } = book;
+  useEffect(() => {
+    window.addEventListener(BOOK_CHANGED, reloadBook);
+    return () => window.removeEventListener(BOOK_CHANGED, reloadBook);
+  }, [reloadBook]);
+
   const main = useRef(null);
   const lastPath = useRef(location.pathname);
 
@@ -202,6 +210,7 @@ function Shell({ name, onSignOut }) {
       </aside>
 
       <main id="main" ref={main} tabIndex={-1}>
+        {book.data?.sample && <SampleNote />}
         <AnimatePresence mode="wait" initial={false} onExitComplete={() => window.scrollTo(0, 0)}>
           <motion.div key={location.pathname} {...SCREEN}>
             {/* The location is passed on, so a screen keeps its own address while it leaves. */}

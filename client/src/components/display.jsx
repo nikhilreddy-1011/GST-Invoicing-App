@@ -48,10 +48,12 @@ export function TableScroll({ label, className = '', children }) {
   const box = useRef(null);
   const [scrolls, setScrolls] = useState(false);
   useEffect(() => {
-    const measure = () => setScrolls(box.current.scrollWidth > box.current.clientWidth + 1);
+    // Kept here, because the last measurement can come just after the screen has gone.
+    const element = box.current;
+    const measure = () => setScrolls(element.scrollWidth > element.clientWidth + 1);
     const observer = new ResizeObserver(measure);
-    observer.observe(box.current);
-    observer.observe(box.current.firstElementChild);
+    observer.observe(element);
+    observer.observe(element.firstElementChild);
     return () => observer.disconnect();
   }, []);
   return (

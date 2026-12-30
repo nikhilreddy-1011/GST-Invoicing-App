@@ -1,8 +1,10 @@
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { AlertTriangle, CalendarRange, Check, CircleCheck, IndianRupee, Plus, TrendingUp, Wallet } from 'lucide-react';
-import { useFilters, useLoad, useTitle } from '../hooks.js';
-import { query } from '../api.js';
+import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
+import { api, BOOK_CHANGED, query } from '../api.js';
+import { useToast } from '../components/Toast.jsx';
+import { FormError } from '../components/forms.jsx';
 import { GROUP, GROUP_ITEM } from '../motion.js';
 import { CountUp } from '../components/CountUp.jsx';
 import { Loaded, Money, PageHeader, StateTag } from '../components/display.jsx';
@@ -23,14 +25,14 @@ export function DashboardPage() {
         </Link>
       </PageHeader>
       <Loaded state={dashboard}>
-        {(data) => (data.recentInvoices.length ? <Figures data={data} filters={filters} setFilter={setFilter} /> : <FirstSteps />)}
+        {(data) => (data.recentInvoices.length ? <Figures data={data} filters={filters} setFilter={setFilter} /> : <FirstSteps onSample={dashboard.reload} />)}
       </Loaded>
     </>
   );
 }
 
 /** What to do before the first invoice. Steps that are done get a tick. */
-function FirstSteps() {
+function FirstSteps({ onSample }) {
   const business = useLoad('/business');
   const customers = useLoad('/customers');
   const items = useLoad('/items');
@@ -41,6 +43,7 @@ function FirstSteps() {
     { to: '/invoices/new', label: 'Create your first invoice', note: 'The tax is worked out for you.', done: false },
   ];
   const next = steps.findIndex((step) => !step.done);
+  const unused = business.data && customers.data && items.data && next === 0 && steps.every((step) => !step.done);
   return (
     <section className="card first-steps">
       <h2>Four steps to your first invoice</h2>
@@ -66,7 +69,32 @@ function FirstSteps() {
       <p className="muted">
         New to the app? <Link to="/help">Read the short guide</Link>.
       </p>
+      {unused && <AddSample onAdded={onSample} />}
     </section>
+  );
+}
+
+/** Only for a book in which nothing was entered. The server checks that again. */
+function AddSample({ onAdded }) {
+  const toast = useToast();
+  const add = useAction(async () => {
+    await api.post('/sample');
+    toast('Sample records added.');
+    window.dispatchEvent(new Event(BOOK_CHANGED));
+    onAdded();
+  });
+  return (
+    <div className="add-sample">
+      <p>
+        <strong>Only want to look around?</strong> Fill this empty book with a made-up business. The records stay in this account, so do not use it for your
+        real invoices afterwards.
+      </p>
+      <button type="button" className="button" disabled={add.busy} onClick={() => add.run()}>
+        {add.busy && <span className="spinner" aria-hidden="true" />}
+        {add.busy ? 'Adding…' : 'Add sample records'}
+      </button>
+      <FormError error={add.error} />
+    </div>
   );
 }
 

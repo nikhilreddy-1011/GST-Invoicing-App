@@ -1,4 +1,4 @@
-﻿import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { AttemptLimiter } from '../accounts.js';
 import { endOtherSessions, endSession, listSessions, sessionUserId, startSession } from '../auth.js';
 import { EmailCodes } from '../emailCodes.js';
@@ -9,7 +9,9 @@ import { SMS_MINUTES } from '../sms.js';
 import { hashPassword } from '../passwords.js';
 import * as v from '../validation.js';
 import { normalizePhone } from '../../shared/phone.js';
-import { loadSampleData } from '../services/sample.js';
+import { addSample } from '../services/sample.js';
+import { connectionKey } from '../connection.js';
+import { scrub } from '../books/secrets.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 // Failed sign ins and sign-up requests from one connection in an hour. Behind a proxy many people
@@ -17,12 +19,18 @@ const HOUR_MS = 60 * 60 * 1000;
 const MAX_PER_CONNECTION = 100;
 // Failed sign ins with one and the same password in an hour, over all accounts.
 const MAX_PER_PASSWORD = 10;
+// Wrong sign-up codes from one connection in an hour. Each code has its own limit of five tries.
+const MAX_WRONG_CODES = 50;
+export const NEW_ACCOUNT_LIMITS = { perConnection: 20, perDay: 100 };
 
 /** Enough to recognise your own address, without showing all of it. */
 const maskEmail = (email) => email.replace(/^(.)[^@]*/, '$1***');
 
+/** Why something failed, for the log. Never the values that were being saved. */
+const reasonOf = (error) => scrub(String(error.code ?? error.kind ?? error.name));
+
 /** Routes that work before signing in: sign in, sign up and a forgotten password. */
-export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit, requirePhone }) {
+export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit, requirePhone, newAccountLimits = NEW_ACCOUNT_LIMITS }) {
   const codes = new EmailCodes(accounts.db, mailer, { now });
   const resets = new PasswordResets(accounts.db, { now });
   const perAddress = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
@@ -31,7 +39,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   const perConnection = new AttemptLimiter(accounts.db, { max: 30, lockMs: HOUR_MS, now });
 
   const attemptsPerConnection = new AttemptLimiter(accounts.db, { max: MAX_PER_CONNECTION, lockMs: HOUR_MS, now });
-  const countAttempt = (req, kind) => attemptsPerConnection.reserve(`${kind}-from:${req.ip}`, 'Too many attempts from this connection.');
+  const countAttempt = (req, kind) => attemptsPerConnection.reserve(`${kind}-from:${connectionKey(req.ip)}`, 'Too many attempts from this connection.');
 
   const phoneCodes = new PhoneCodes(accounts.db, sms, { now });
   const smsPerConnection = new AttemptLimiter(accounts.db, { max: 10, lockMs: HOUR_MS, now });
@@ -42,11 +50,55 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   /** Every SMS costs money and reaches a real person. `owner` is the sign up or account that asks. */
   const countSms = async (req, phone, owner) => {
     await smsPerRequester.reserve(`sms-by:${owner}`, 'Too many SMS codes for this account.');
-    await smsPerConnection.reserve(`sms-from:${req.ip}`, 'Too many SMS codes from this connection.');
+    await smsPerConnection.reserve(`sms-from:${connectionKey(req.ip)}`, 'Too many SMS codes from this connection.');
     await smsPerNumber.reserve(`sms-to:${phone}`, 'Too many SMS codes to this number.');
     // Last, so that a refused request does not use up the day's messages.
     const day = new Date(now()).toISOString().slice(0, 10);
     await smsPerDay.reserve(`sms-day:${day}`, 'This app has sent all the SMS codes it may send today.');
+  };
+
+  // Every account takes a database, so there is a limit on how many are made, for one connection and
+  // for everyone together. Both can be changed in the settings, and both end by themselves.
+  const accountsPerConnection = new AttemptLimiter(accounts.db, { max: newAccountLimits.perConnection, lockMs: HOUR_MS, now });
+  const accountsPerDay = new AttemptLimiter(accounts.db, { max: newAccountLimits.perDay, lockMs: 24 * HOUR_MS, now });
+  const accountLimits = (req) => [
+    [accountsPerConnection, `accounts-from:${connectionKey(req.ip)}`, 'Too many new accounts from this connection.'],
+    [accountsPerDay, 'accounts-day', 'No more new accounts can be made here for now.'],
+  ];
+  /** Tells people before they fill in codes for nothing. */
+  const assertAccountsAllowed = async (req) => {
+    for (const [limiter, key, reason] of accountLimits(req)) await limiter.assertOpen(key, reason);
+  };
+  /** Counted before the account is made, so that requests sent together cannot all slip through. */
+  const countNewAccount = async (req) => {
+    const counted = [];
+    const giveBack = async () => {
+      for (const [limiter, key] of counted) await limiter.giveBack(key).catch(() => {});
+    };
+    for (const [limiter, key, reason] of accountLimits(req)) {
+      try {
+        await limiter.reserve(key, reason);
+      } catch (error) {
+        await giveBack();
+        throw error;
+      }
+      counted.push([limiter, key]);
+    }
+    return giveBack;
+  };
+  const wrongCodes = new AttemptLimiter(accounts.db, { max: MAX_WRONG_CODES, lockMs: HOUR_MS, now });
+  /** Run the check of a sign-up code. Only a refused code stays counted. */
+  const guardedCode = async (req, check) => {
+    const key = `sign-up-code-from:${connectionKey(req.ip)}`;
+    await wrongCodes.reserve(key, 'Too many wrong codes from this connection.');
+    try {
+      const result = await check();
+      await wrongCodes.giveBack(key);
+      return result;
+    } catch (error) {
+      if (!error.fields?.code) await wrongCodes.giveBack(key).catch(() => {});
+      throw error;
+    }
   };
   // Failed passwords, counted per password across all accounts. The key is made with a secret that
   // lives only as long as this process, so the stored rows cannot be used to guess a password.
@@ -70,7 +122,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       await giveBack(tried);
       throw new AppError(429, 'This password cannot be used to sign in for now. Choose "Forgot password?".', {}, 60 * 60);
     }
-    const from = `login-from:${req.ip}`;
+    const from = `login-from:${connectionKey(req.ip)}`;
     const who = `login-failed:${normalizePhone(login) ?? login.toLowerCase()}`;
     const fromCount = await count(from);
     if ((await count(who)) > 1 && fromCount > MAX_PER_CONNECTION) {
@@ -94,7 +146,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   /** Keeps the app from being used to flood someone's mailbox. */
   const countEmail = async (req, email, purpose) => {
     // A sign-in code is sent only after the right password, so it needs no shared limit.
-    if (purpose !== 'login') await perConnection.reserve(`mail-from:${req.ip}`, 'Too many emails from this connection.');
+    if (purpose !== 'login') await perConnection.reserve(`mail-from:${connectionKey(req.ip)}`, 'Too many emails from this connection.');
     const limiter = purpose === 'login' ? signInsPerAddress : perAddress;
     await limiter.reserve(`mail-${purpose}:${email.toLowerCase()}`, 'Too many emails to this address.');
   };
@@ -142,6 +194,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     if (requirePhone) sms.assertReady(req);
     else await accounts.assertPhoneUnused(phone);
     await countAttempt(req, 'sign-up');
+    await assertAccountsAllowed(req);
     // With every database taken nothing is sent. None is held until the email address is proved.
     await accounts.pool?.assertAvailable();
     await countEmail(req, email, 'sign-up');
@@ -162,43 +215,74 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     const payload = { fullName, phone, passwordHash, loadSample };
     return res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
   });
-  const openAccount = async (req, res, { userId, recoveryCode }) => {
-    await startSession(accounts.db, userId, req, res);
-    logger.info('Account created', { userId });
-    res.status(201).json({ recoveryCode });
-  };
-  const createAccount = async (values) => {
-    const created = await accounts.create(values);
-
-    if (values.loadSample) {
-      const book = await accounts.book(created.userId);
-      const today = new Date(now()).toISOString().slice(0, 10);
-      await loadSampleData(book.db, today);
+  /**
+   * The last answer of a sign up. The account exists by now, so the recovery code is always in it,
+   * whatever else went wrong: it is shown only this once.
+   */
+  const openAccount = async (req, res, { userId, recoveryCode, sample }) => {
+    let signedIn = true;
+    try {
+      await startSession(accounts.db, userId, req, res);
+    } catch (error) {
+      signedIn = false;
+      logger.error('A new account could not be signed in', { userId, reason: reasonOf(error) });
     }
-
-    return created;
+    logger.info('Account created', { userId, ...(sample && { sample }) });
+    res.status(201).json({ recoveryCode, signedIn, ...(sample && { sample }) });
+  };
+  const createAccount = async (req, values) => {
+    const giveBack = await countNewAccount(req);
+    let created;
+    try {
+      created = await accounts.create(values);
+    } catch (error) {
+      await giveBack();
+      if (error instanceof AppError) throw error;
+      logger.error('An account could not be created', { reason: reasonOf(error), outcomeUnknown: Boolean(error.outcomeUnknown) });
+      throw new AppError(
+        503,
+        error.outcomeUnknown
+          ? 'The database did not answer, so we do not know whether your account was made. Wait a minute and try to sign in. If that does not work, sign up again.'
+          : 'Your account was not created, because the database could not save it. Nothing was kept. Please sign up again in a few minutes.',
+      );
+    }
+    return values.loadSample ? { ...created, sample: await startWithSample(created.userId) } : created;
+  };
+  /** The sample is an extra. Without it the account is complete and its book is empty. */
+  const startWithSample = async (userId) => {
+    try {
+      await addSample((await accounts.book(userId)).db, clock());
+      return 'added';
+    } catch (error) {
+      logger.warn('The sample records could not be added to a new account', { userId, reason: reasonOf(error) });
+      return 'failed';
+    }
   };
 
   // Step two of signing up: the email code. It only leads on to the SMS; there is no account yet.
-  // Without the phone step (your own computer, no SMS service) the account is made here.
+  // Without the phone step (no SMS service is set up) the account is made here.
   app.post('/api/sign-up/confirm', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
     if (requirePhone) sms.assertReady(req);
     const pending = await codes.find(input.challenge, 'sign-up');
     // Checked before the email code is used up, so that it can be tried again later.
     if (pending && requirePhone) await phoneCodes.assertFree(pending.payload.phone, `sign-up:${pending.email}`);
+    if (pending && !pending.payload.taken) {
+      await assertAccountsAllowed(req);
+      if (!requirePhone) await accounts.assertPhoneUnused(pending.payload.phone);
+    }
     // The email code is right from here on, so a database is now held. With none free, the code
     // is not used up and can be tried again later.
     const until = now() + SMS_MINUTES * 60 * 1000;
-    const { email, payload } = await codes.redeem(input.challenge, 'sign-up', input.code, null, (tx, row) =>
-      accounts.pool?.reserveIn(tx, row.email, until),
+    const { email, payload } = await guardedCode(req, () =>
+      codes.redeem(input.challenge, 'sign-up', input.code, null, (tx, row) => accounts.pool?.reserveIn(tx, row.email, until)),
     );
     let id;
     let notice;
     try {
       if (payload.taken) throw invalidField('email', 'This email already has an account. Sign in instead.');
       await accounts.checkIsFree({ email, phone: payload.phone });
-      if (!requirePhone) return await openAccount(req, res, await createAccount({ ...payload, email }));
+      if (!requirePhone) return await openAccount(req, res, await createAccount(req, { ...payload, email }));
       id = await phoneCodes.create({ purpose: 'sign-up', phone: payload.phone, owner: `sign-up:${email}`, payload: { ...payload, email } });
     } catch (error) {
       await accounts.pool?.release(email);
@@ -221,17 +305,20 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   app.post('/api/sign-up/phone', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
     sms.assertReady(req);
-    const created = await phoneCodes.verify({
-      id: input.challenge,
-      purpose: 'sign-up',
-      code: input.code,
-      req,
-      ended: async (row) => accounts.pool?.release(JSON.parse(row.payload_json).email),
-      complete: async (row, claim) => {
-        const payload = JSON.parse(row.payload_json);
-        return await createAccount({ ...payload, phoneVerifiedBy: sms.name, claim });
-      },
-    });
+    await assertAccountsAllowed(req);
+    const created = await guardedCode(req, () =>
+      phoneCodes.verify({
+        id: input.challenge,
+        purpose: 'sign-up',
+        code: input.code,
+        req,
+        ended: async (row) => accounts.pool?.release(JSON.parse(row.payload_json).email),
+        complete: async (row, claim) => {
+          const payload = JSON.parse(row.payload_json);
+          return await createAccount(req, { ...payload, phoneVerifiedBy: sms.name, claim });
+        },
+      }),
+    );
     await openAccount(req, res, created);
   });
   app.post('/api/sms/resend', async (req, res) => {
@@ -307,7 +394,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   app.post('/api/reset', async (req, res) => {
     const { email } = v.parse(v.resetRequestSchema, req.body);
     if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet. Use your recovery code.');
-    await perConnection.reserve(`mail-from:${req.ip}`, 'Too many requests from this connection.');
+    await perConnection.reserve(`mail-from:${connectionKey(req.ip)}`, 'Too many requests from this connection.');
     const user = await accounts.find(email);
     if (user?.email_verified_at && (await isWithinResetLimit(user))) {
       const link = `${appUrl}/reset-password?token=${await resets.create(user.id)}`;

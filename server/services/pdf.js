@@ -5,6 +5,7 @@ import { formatDate } from '../../shared/dates.js';
 import { stateLabel, stateTaxName } from '../../shared/gst.js';
 import { formatAmount, formatQuantity, formatRate, formatRupees } from '../../shared/money.js';
 import { amountInWords } from '../../shared/words.js';
+import { isSampleSupplier, SAMPLE_MARK } from '../../shared/sample.js';
 import { documentTitle, taxByRate, upiLink } from '../../shared/documents.js';
 
 const font = (name) => fileURLToPath(new URL(`../../shared/fonts/${name}.ttf`, import.meta.url));
@@ -121,7 +122,8 @@ function drawSupplier(sheet, supplier, logo, title, copyLabel) {
 
   const right = PAGE.right - 200;
   const titleHeight = sheet.text(title, right, sheet.y, 200, { style: 'bold', size: 15, color: ACCENT, align: 'right' });
-  sheet.text(copyLabel, right, sheet.y + titleHeight + 1, 200, { size: 8, color: MUTED, align: 'right' });
+  const labelHeight = sheet.text(copyLabel, right, sheet.y + titleHeight + 1, 200, { size: 8, color: MUTED, align: 'right' });
+  if (isSampleSupplier(supplier)) sheet.text(SAMPLE_MARK, right, sheet.y + titleHeight + labelHeight + 2, 200, { style: 'semibold', size: 8, color: RED, align: 'right' });
   sheet.y = Math.max(y, sheet.y + (logo ? 64 : 0)) + 10;
 }
 

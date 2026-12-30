@@ -7,7 +7,9 @@ import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
 import { Empty, FilterBar, Loaded, Money, PageHeader, TableScroll } from '../components/display.jsx';
 import { DeleteDialog } from '../components/DeleteDialog.jsx';
+import { CatalogueSearch } from '../components/CatalogueSearch.jsx';
 import { AmountField, FormActions, FormError, SelectField, TextField } from '../components/forms.jsx';
+import { assessLine } from '../../../shared/catalogue.js';
 import { ratesFor, SUPPLY_CLASSES, UNITS } from '../../../shared/gst.js';
 import { todayInIndia } from '../../../shared/dates.js';
 import { formatRate } from '../../../shared/money.js';
@@ -134,6 +136,15 @@ export function ItemsPage() {
   );
 }
 
+/** What the app can say about the rate of an item: a suggestion, or that the owner decides. */
+function knownRate({ hsnSac, name, rateBp, supplyClass, unit, pricePaise }) {
+  if (!/^(\d{4}|\d{6}|\d{8})$/.test(hsnSac)) return null;
+  const { status, rule, hint } = assessLine({ hsnSac, name, rateBp, supplyClass, unit, taxable: pricePaise ?? 0, qtyMilli: 1000 }, todayInIndia());
+  if (status === 'verified') return `Suggested by the catalogue: ${rule.condition}. Use it only if this describes your item.`;
+  if (status === 'unverified') return `${hint} Not in the catalogue at this rate. Ask your CA. Each invoice will need your written reason.`.trim();
+  return null;
+}
+
 function ItemForm({ item, onClose, onSaved }) {
   const toast = useToast();
   const [form, setForm] = useState(() => Object.fromEntries(Object.keys(EMPTY).map((name) => [name, item[name]])));
@@ -149,6 +160,7 @@ function ItemForm({ item, onClose, onSaved }) {
   const fields = save.error?.fields ?? {};
   const isService = form.kind === 'service';
   const rates = ratesFor(todayInIndia(), form.hsnSac);
+  const known = knownRate(form);
 
   return (
     <form
@@ -167,6 +179,16 @@ function ItemForm({ item, onClose, onSaved }) {
           value={form.description}
           onChange={(description) => change({ description })}
           error={fields.description}
+        />
+        <CatalogueSearch
+          onChoose={({ code, kind, rateBp, supplyClass }) =>
+            change({
+              kind,
+              unit: kind === 'service' ? 'NA' : form.unit === 'NA' ? 'NOS' : form.unit,
+              ...(code && { hsnSac: code }),
+              ...(rateBp !== null && { rateBp, supplyClass }),
+            })
+          }
         />
         <SelectField label="Type" value={form.kind} onChange={(kind) => change({ kind, unit: kind === 'service' ? 'NA' : 'NOS' })} error={fields.kind}>
           <option value="goods">Goods</option>
@@ -193,7 +215,7 @@ function ItemForm({ item, onClose, onSaved }) {
           value={form.rateBp}
           onChange={(rate) => change({ rateBp: Number(rate) })}
           error={fields.rateBp}
-          hint="Confirm the rate with your CA."
+          hint={known ?? 'Confirm the rate with your CA.'}
         >
           {!rates.includes(form.rateBp) && <option value={form.rateBp}>{formatRate(form.rateBp)} (not valid)</option>}
           {rates.map((rate) => (

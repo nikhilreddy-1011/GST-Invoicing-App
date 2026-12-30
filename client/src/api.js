@@ -18,6 +18,9 @@ export class ApiError extends Error {
 /** Fired when the session has ended, so the app can show the sign-in screen. */
 export const SIGNED_OUT = 'signed-out';
 
+/** Fired when all records of the book were replaced or filled in at once. */
+export const BOOK_CHANGED = 'book-changed';
+
 /** One key for one filled-in form. Sending it again cannot create a second document. */
 export const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
