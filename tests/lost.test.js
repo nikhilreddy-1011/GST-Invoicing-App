@@ -11,7 +11,7 @@ import { DROP_BOOK } from '../server/books/remote.js';
 import { hashPassword } from '../server/passwords.js';
 import { withRequest } from '../server/recovery/numbering.js';
 import { createInvoice } from '../server/services/invoices.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from '../scripts/fixtures/sample-book.js';
 import { invoiceSchema, parse } from '../server/validation.js';
 import { runLostCheck } from '../scripts/turso-lost-checks.js';
 import { line, TODAY } from './helpers.js';
@@ -81,7 +81,7 @@ describe('lost databases: other cases', () => {
   async function invoice() {
     const db = (await accounts.book(userId)).db;
     const customer = await db.get('SELECT id FROM customers ORDER BY id LIMIT 1');
-    const body = parse(invoiceSchema, { customerId: customer.id, invoiceDate: TODAY, dueDate: TODAY, placeOfSupply: '27', lines: [line()] });
+    const body = parse(invoiceSchema, { customerId: customer.id, invoiceDate: TODAY, dueDate: TODAY, placeOfSupply: '27', reverseCharge: 'no', lines: [line()] });
     const requestId = Math.random().toString(16).slice(2).padEnd(32, '0');
     return withRequest({ ledger: await accounts.ledger(userId), requestId, payload: body }, () => createInvoice(db, body, TODAY));
   }

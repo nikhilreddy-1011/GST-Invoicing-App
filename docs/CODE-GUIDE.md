@@ -13,7 +13,7 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 
 | Folder | Contents |
 |---|---|
-| `shared/` | Rules without any I/O: GSTIN checksum, tax, money, dates, amount in words |
+| `shared/` | Rules without any I/O: GSTIN checksum, GST rates, tax, money, dates, amount in words |
 | `server/app.js`, `server/routes/access.js` | Every route; `access.js` has those for signing in and the account. Each one validates the input, calls a service and sends the result |
 | `server/validation.js` | The shape of every input, with the message for each mistake |
 | `server/services/` | The business logic and SQL, one file for each subject |
@@ -47,7 +47,7 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 4. `POST /api/sign-up/phone` lets the provider check the SMS code. The app stores neither the code nor a hash of it.
 5. Only now is the account created, in one transaction that also uses up the request. The checks for a free email and number run again, and `UNIQUE` in the database is the final guard.
 
-A number is proved when `phone_verified_at` is set and, outside mock mode, `phone_verified_by` is `fast2sms`. An unproved number is released to whoever proves it. `POST /api/phone` (password needed) and `/api/phone/verify` add or change a number; the old one stays until the new one is proved.
+A number is proved when `phone_verified_at` is set and, `phone_verified_by` is `fast2sms`. An unproved number is released to whoever proves it. `POST /api/phone` (password needed) and `/api/phone/verify` add or change a number; the old one stays until the new one is proved.
 
 Fast2SMS checks the latest code sent to a number, so `phone_codes` holds at most one waiting request per number.
 
@@ -57,7 +57,7 @@ Fast2SMS checks the latest code sent to a number, so `phone_codes` holds at most
 2. `POST /api/login/verify` compares the code. Only then does `startSession` run.
 3. An older account without a confirmed email gets a `ticket` first and names an address at `POST /api/login/email`.
 
-For local testing the code is fixed at `123456`, only if `NODE_ENV=development` and `isLocalRequest` in `localRequest.js` agrees. Both are checked again when the code is verified.
+There are no fixed codes. The tests read the real codes from a fake mail transport and a fake Fast2SMS (`tests/helpers.js`).
 
 ## What happens when someone forgets the password
 
@@ -71,7 +71,11 @@ For local testing the code is fixed at `123456`, only if `NODE_ENV=development` 
 
 **The round-off is separate.** It is stored in its own column and is not part of any tax figure.
 
-**Issued invoices never change.** There is no edit route. A database trigger refuses deletes, and `UNIQUE (fy, seq)` refuses duplicate numbers even if the code had a mistake.
+**Editing is limited.** `updateInvoice` works only while no payment or note exists and the month is open. It needs a reason and the revision the screen was opened with, keeps the number, and saves the earlier version in `invoice_revisions`. A database trigger refuses deletes, and `UNIQUE (fy, seq)` refuses duplicate numbers even if the code had a mistake.
+
+**Refunds are separate from credit notes.** A credit note lowers what is owed. A refund records money actually returned, never more than the customer has overpaid or the note is worth.
+
+**GST rates have dates.** `RATE_RULES` in `shared/gst.js` says which rates a document of a given date and HSN code may use. Each line stores its own rate, so changing the list never changes an old invoice.
 
 **Invoices keep a copy of both parties.** `supplier_json` and `customer_json` hold the details from the day of issue. Changing an address later does not change an old invoice.
 
@@ -81,7 +85,7 @@ For local testing the code is fixed at `123456`, only if `NODE_ENV=development` 
 
 **A quotation is not a tax document.** It has its own table and number series, can be edited, and never enters a report or the GST summary. **Make invoice** opens the normal invoice editor with its lines. Saving links the two in one transaction, so a quotation becomes at most one invoice.
 
-**A locked month is one date.** `business.locked_until` closes that day and everything before it. `checkMonthIsOpen` is called wherever an invoice or credit note is created or cancelled. Payments stay possible, because they do not change a GST return.
+**A locked month is one date.** `business.locked_until` closes that day and everything before it. `checkMonthIsOpen` is called wherever an invoice, credit note or debit note is created, edited or cancelled. Payments stay possible, because they do not change a GST return.
 
 **The activity log is written in the same transaction as the change.** Either both are saved or neither. Triggers refuse to update or delete its rows.
 
@@ -115,7 +119,7 @@ For local testing the code is fixed at `123456`, only if `NODE_ENV=development` 
 
 - Passwords are hashed with scrypt and a random salt. The cost is stored with the hash, and older hashes are renewed at the next sign-in. The database stores only a hash of each session token.
 - No route opens a book until the email of the account is confirmed.
-- SMS codes are made and checked by Fast2SMS. The key stays on the server. Mock mode is chosen only by `SMS_PROVIDER`, never because a key is missing, and every mock operation checks that the request is from this computer.
+- SMS codes are made and checked by Fast2SMS. The key stays on the server.
 - Behind a shared proxy address, a connection with over 100 failed sign-ins is slowed only for logins that already failed, so other people are not locked out.
 - Codes from email are random, stored as a hash, and stop working after 5 minutes, five wrong tries or one use. Password links work for 15 minutes, once.
 - On a hosted or production server without email settings nobody can sign up or sign in. Codes and links are never written to a log there.

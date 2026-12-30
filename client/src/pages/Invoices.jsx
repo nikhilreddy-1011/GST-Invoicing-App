@@ -7,7 +7,7 @@ import { formatDate } from '../../../shared/dates.js';
 
 export function InvoicesPage() {
   useTitle('Invoices');
-  const { filters, setFilter, clear, active } = useFilters(['q', 'status', 'from', 'to', 'customerId']);
+  const { filters, setFilter, clear, active } = useFilters(['q', 'status', 'from', 'to', 'fy', 'customerId']);
   const list = useLoad(`/invoices${query(filters)}`);
 
   return (

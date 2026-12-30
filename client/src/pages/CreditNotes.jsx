@@ -1,31 +1,55 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AnimatePresence } from 'motion/react';
-import { Ban, Download, Printer } from 'lucide-react';
+import { Ban, Download, Printer, Wallet } from 'lucide-react';
 import { api, query } from '../api.js';
 import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
 import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, StateTag } from '../components/display.jsx';
 import { ReasonForm } from '../components/forms.jsx';
-import { CreditNotePaper } from '../components/Paper.jsx';
+import { NotePaper } from '../components/Paper.jsx';
+import { RefundDialog, RefundList } from '../components/Refunds.jsx';
 import { formatDate } from '../../../shared/dates.js';
 
-export function CreditNotesPage() {
-  useTitle('Credit notes');
-  const { filters, setFilter, clear, active } = useFilters(['q', 'from', 'to']);
-  const list = useLoad(`/credit-notes${query(filters)}`);
+const KINDS = {
+  credit: {
+    name: 'Credit note',
+    kind: 'Credit',
+    path: '/credit-notes',
+    when: 'When goods come back or an invoice was too high,',
+    cancelled: 'the invoice amount is owed again',
+  },
+  debit: {
+    name: 'Debit note',
+    kind: 'Debit',
+    path: '/debit-notes',
+    when: 'When you must charge more than an invoice said,',
+    cancelled: 'the extra amount is no longer owed',
+  },
+};
+
+export const CreditNotesPage = () => <NotesList type={KINDS.credit} />;
+export const DebitNotesPage = () => <NotesList type={KINDS.debit} />;
+export const CreditNotePage = () => <NoteScreen type={KINDS.credit} />;
+export const DebitNotePage = () => <NoteScreen type={KINDS.debit} />;
+
+function NotesList({ type }) {
+  const plural = `${type.name}s`;
+  useTitle(plural);
+  const { filters, setFilter, clear, active } = useFilters(['q', 'from', 'to', 'fy']);
+  const list = useLoad(`${type.path}${query(filters)}`);
 
   return (
     <>
-      <PageHeader title="Credit notes" />
+      <PageHeader title={plural} />
       <FilterBar {...{ filters, setFilter, clear, active }} searchLabel="Number, invoice or customer" />
       <Loaded state={list}>
         {(data) =>
           data.rows.length === 0 ? (
-            <Empty title={active ? 'No credit note matches these filters' : 'No credit notes yet'}>
+            <Empty title={active ? `No ${type.name.toLowerCase()} matches these filters` : `No ${plural.toLowerCase()} yet`}>
               <p>
-                When goods come back or an invoice was too high, open it from the <Link to="/invoices">invoice list</Link> and create a credit note.
+                {type.when} open it from the <Link to="/invoices">invoice list</Link> and create a {type.name.toLowerCase()}.
               </p>
             </Empty>
           ) : (
@@ -34,7 +58,7 @@ export function CreditNotesPage() {
                 <table className="ledger">
                   <thead>
                     <tr>
-                      <th>Credit note</th>
+                      <th>{type.name}</th>
                       <th>Date</th>
                       <th>Against invoice</th>
                       <th>Customer</th>
@@ -47,7 +71,7 @@ export function CreditNotesPage() {
                     {data.rows.map((note) => (
                       <tr key={note.id}>
                         <td className="nowrap">
-                          <Link to={`/credit-notes/${note.id}`}>{note.number}</Link>
+                          <Link to={`${type.path}/${note.id}`}>{note.number}</Link>
                         </td>
                         <td className="nowrap">{formatDate(note.noteDate)}</td>
                         <td className="nowrap">
@@ -83,27 +107,38 @@ export function CreditNotesPage() {
   );
 }
 
-export function CreditNotePage() {
+function NoteScreen({ type }) {
   const { id } = useParams();
-  const note = useLoad(`/credit-notes/${encodeURIComponent(id)}`);
-  return <Loaded state={note}>{(data) => <CreditNoteDetails note={data} reload={note.reload} />}</Loaded>;
+  const note = useLoad(`${type.path}/${encodeURIComponent(id)}`);
+  return <Loaded state={note}>{(data) => <NoteDetails type={type} note={data} reload={note.reload} />}</Loaded>;
 }
 
-function CreditNoteDetails({ note, reload }) {
+function NoteDetails({ type, note, reload }) {
   useTitle(note.number);
   const toast = useToast();
   const [cancelling, setCancelling] = useState(false);
+  const [refunding, setRefunding] = useState(false);
   const cancel = useAction(async (reason) => {
-    await api.post(`/credit-notes/${note.id}/cancel`, { reason });
-    toast(`Credit note ${note.number} cancelled.`);
+    await api.post(`${type.path}/${note.id}/cancel`, { reason });
+    toast(`${type.name} ${note.number} cancelled.`);
     setCancelling(false);
     reload();
   });
+  const done = () => {
+    setRefunding(false);
+    reload();
+  };
 
   return (
     <>
       <PageHeader title={note.number}>
-        <a className="button" href={`/api/credit-notes/${note.id}/pdf`} target="_blank" rel="noreferrer">
+        {note.refundable > 0 && (
+          <button type="button" className="button primary" onClick={() => setRefunding(true)}>
+            <Wallet aria-hidden="true" />
+            Record refund
+          </button>
+        )}
+        <a className="button" href={`/api${type.path}/${note.id}/pdf`} target="_blank" rel="noreferrer">
           <Download aria-hidden="true" />
           Open PDF
         </a>
@@ -111,15 +146,15 @@ function CreditNoteDetails({ note, reload }) {
           <Printer aria-hidden="true" />
           Print
         </button>
-        {note.status === 'issued' && (
+        {note.status === 'issued' && !note.refunds?.length && (
           <button type="button" className="button danger" onClick={() => setCancelling(true)}>
             <Ban aria-hidden="true" />
-            Cancel credit note
+            Cancel {type.name.toLowerCase()}
           </button>
         )}
       </PageHeader>
       <div className="document-layout">
-        <CreditNotePaper note={note} />
+        <NotePaper note={note} kind={type.kind} />
         <aside className="document-side card">
           <p>
             <StateTag state={note.status} />
@@ -128,14 +163,24 @@ function CreditNoteDetails({ note, reload }) {
           <p>
             Against <Link to={`/invoices/${note.invoiceId}`}>{note.invoiceNumber}</Link>
           </p>
+          {note.refunds?.length > 0 && <RefundList refunds={note.refunds} onVoided={reload} />}
         </aside>
       </div>
       <AnimatePresence>
+        {refunding && (
+          <RefundDialog
+            key="refund"
+            invoice={{ balance: -note.refundable }}
+            note={{ id: note.id, number: note.number, noteDate: note.noteDate, unrefunded: note.refundable }}
+            onClose={() => setRefunding(false)}
+            onDone={done}
+          />
+        )}
         {cancelling && (
-          <Dialog title="Cancel credit note" onClose={() => setCancelling(false)}>
+          <Dialog title={`Cancel ${type.name.toLowerCase()}`} onClose={() => setCancelling(false)}>
             <ReasonForm
-              explanation={`${note.number} keeps its number but the invoice amount is owed again. This cannot be undone.`}
-              submitLabel="Cancel credit note"
+              explanation={`${note.number} keeps its number but ${type.cancelled}. This cannot be undone.`}
+              submitLabel={`Cancel ${type.name.toLowerCase()}`}
               busy={cancel.busy}
               error={cancel.error}
               onSubmit={cancel.run}

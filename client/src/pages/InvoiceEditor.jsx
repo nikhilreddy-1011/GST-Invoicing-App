@@ -8,12 +8,14 @@ import { useAction, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
 import { Empty, Loaded, PageHeader } from '../components/display.jsx';
-import { FormError, ScaledInput, SelectField, StateField, TextField } from '../components/forms.jsx';
+import { Field, FormError, ScaledInput, SelectField, StateField, TextField } from '../components/forms.jsx';
 import { CustomerForm } from './Customers.jsx';
-import { addDays } from '../../../shared/dates.js';
-import { stateName, stateTaxName, TAX_RATES, UNITS } from '../../../shared/gst.js';
+import { addDays, formatDate } from '../../../shared/dates.js';
+import { ratesFor, stateName, stateTaxName, SUPPLY_CLASSES, UNITS } from '../../../shared/gst.js';
 import { formatAmount, formatRate, formatRupees } from '../../../shared/money.js';
 import { calculateInvoice } from '../../../shared/tax.js';
+import { assessLine } from '../../../shared/catalogue.js';
+import { goodsCategory, isOverseasOrSez, UNSUPPORTED } from '../../../shared/support.js';
 import { amountInWords } from '../../../shared/words.js';
 
 let nextKey = 1;
@@ -28,6 +30,8 @@ const newLine = (values = {}) => ({
   discountType: 'percent',
   discountValue: 0,
   rateBp: 1800,
+  supplyClass: '',
+  confirmReason: '',
   ...values,
 });
 
@@ -39,7 +43,7 @@ const KINDS = {
     first: { key: 'invoiceDate', label: 'Invoice date' },
     last: { key: 'dueDate', label: 'Due date' },
     note: (business) =>
-      `The next number is ${business.nextInvoice.number}. An invoice cannot be edited after it is created, only cancelled or corrected with a credit note.`,
+      `The next number is ${business.nextInvoice.number}. You can edit an invoice until a payment, credit note or debit note is recorded on it.`,
   },
   quotation: {
     name: 'Quotation',
@@ -52,9 +56,11 @@ const KINDS = {
 
 /** ?copy=ID starts from another invoice and ?quotation=ID turns a quotation into an invoice. */
 export function InvoiceEditorPage() {
+  const { id } = useParams();
   const [params] = useSearchParams();
   const quotationId = params.get('quotation');
   const copyId = params.get('copy');
+  if (id) return <EditorPage kind={KINDS.invoice} title="Edit invoice" source={`/invoices/${encodeURIComponent(id)}`} editing />;
   let source = null;
   if (quotationId) source = `/quotations/${encodeURIComponent(quotationId)}`;
   else if (copyId) source = `/invoices/${encodeURIComponent(copyId)}`;
@@ -80,6 +86,8 @@ function EditorPage({ kind, title, source, editing = false, quotationId = null }
   const customers = useLoad('/customers');
   const items = useLoad('/items');
   const original = useLoad(source);
+  // Newest first, so the first row tells whether a date falls before an invoice already issued.
+  const issued = useLoad(kind === KINDS.invoice ? '/invoices' : null);
 
   const editor = (document) => (
     <Loaded state={customers}>
@@ -90,7 +98,8 @@ function EditorPage({ kind, title, source, editing = false, quotationId = null }
               kind={kind}
               business={business.data.business}
               today={business.data.today}
-              note={kind.note(business.data)}
+              note={editing && kind === KINDS.invoice ? 'The invoice keeps its number. The earlier version is kept in its history.' : kind.note(business.data)}
+              latestDate={issued.data?.rows[0]?.invoiceDate ?? ''}
               customers={customerList}
               reloadCustomers={customers.reload}
               items={itemList}
@@ -130,7 +139,8 @@ function BusinessMissing() {
   );
 }
 
-function Editor({ kind, business, today, note, customers, reloadCustomers, items, original, editing, quotationId }) {
+function Editor({ kind, business, today, note, latestDate, customers, reloadCustomers, items, original, editing, quotationId }) {
+  const revising = editing && kind === KINDS.invoice;
   const { first, last } = kind;
   const navigate = useNavigate();
   const toast = useToast();
@@ -145,11 +155,31 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
     shipTo: original?.shipTo ?? '',
     notes: original?.notes ?? '',
     terms: original?.terms ?? business.terms,
+    discountType: original?.discountType ?? 'amount',
+    discountValue: original?.discountValue ?? 0,
+    // Never chosen for the user: a new document starts unanswered.
+    reverseCharge: original?.reverseCharge ?? '',
   }));
+  const [reason, setReason] = useState('');
   const [lines, setLines] = useState(() =>
     original
-      ? original.lines.map(({ itemId, description, hsnSac, unit, qtyMilli, pricePaise, discountType, discountValue, rateBp }) =>
-          newLine({ itemId, description, hsnSac, unit, qtyMilli, pricePaise, discountType, discountValue, rateBp }),
+      ? original.lines.map(({ itemId, description, hsnSac, unit, qtyMilli, pricePaise, discountType, discountValue, rateBp, supplyClass, confirmReason, rateBasis }) =>
+          newLine({
+            itemId,
+            description,
+            hsnSac,
+            unit,
+            qtyMilli,
+            pricePaise,
+            discountType,
+            discountValue,
+            rateBp,
+            supplyClass,
+            // A copy is a new sale, so its confirmations are written afresh.
+            confirmReason: editing || quotationId ? confirmReason : '',
+            // Entered before the catalogue: the server leaves it alone while these stay the same.
+            kept: editing && !rateBasis ? { description, hsnSac, rateBp, supplyClass } : null,
+          }),
         )
       : [newLine()],
   );
@@ -160,7 +190,9 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
   };
   const changeLine = (index, values) => {
     setLines((previous) => previous.map((line, position) => (position === index ? { ...line, ...values } : line)));
-    save.clearErrors(Object.keys(values).map((name) => `lines.${index}.${name}`));
+    // A new code or rate is a new question, so what was said about the old one goes too.
+    const answered = 'hsnSac' in values || 'rateBp' in values ? [...Object.keys(values), 'rateBp', 'supplyClass', 'confirmReason'] : Object.keys(values);
+    save.clearErrors(answered.map((name) => `lines.${index}.${name}`));
   };
   const removeLine = (index) => {
     setLines((previous) => previous.filter((_, position) => position !== index));
@@ -177,18 +209,34 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
       pricePaise: line.pricePaise ?? 0,
       discountValue: line.discountValue ?? 0,
     }));
-    return calculateInvoice(complete, { isInterState, roundToRupee: business.roundToRupee });
-  }, [lines, isInterState, business.roundToRupee]);
+    return calculateInvoice(complete, {
+      isInterState,
+      roundToRupee: business.roundToRupee,
+      discount: { type: form.discountType, value: form.discountValue ?? 0 },
+    });
+  }, [lines, isInterState, business.roundToRupee, form.discountType, form.discountValue]);
+  const onDocument = preview.lines.reduce((sum, line) => sum + line.invoiceDiscount, 0);
 
   const save = useAction(async () => {
-    const input = { ...form, lines: lines.map(({ key: _key, ...line }) => line) };
+    const input = { ...form, lines: lines.map(({ key: _key, kept: _kept, ...line }) => line) };
     if (quotationId) input.quotationId = quotationId;
+    if (revising) Object.assign(input, { reason, revision: original.revision });
     const saved = editing ? await api.put(`${kind.path}/${original.id}`, input) : await keyed(input, (key) => api.post(kind.path, input, key));
     toast(`${kind.name} ${saved.number} ${editing ? 'saved' : 'created'}.`);
     navigate(`${kind.path}/${saved.id}`, { replace: true });
   });
   const fields = save.error?.fields ?? {};
   const customer = customers.find((entry) => entry.id === form.customerId);
+  // Why nothing can be saved, and no tax is shown. There is no way past these.
+  const blocked = [
+    ...new Set(
+      [
+        customer && isOverseasOrSez(customer.supplyLocation) && UNSUPPORTED.exportSez,
+        form.reverseCharge === 'yes' && UNSUPPORTED.reverseCharge,
+        ...lines.map((line) => UNSUPPORTED[goodsCategory(line)]),
+      ].filter(Boolean),
+    ),
+  ];
   const stateTax = stateTaxName(form.placeOfSupply);
 
   return (
@@ -233,8 +281,30 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
             value={form.placeOfSupply}
             onChange={(placeOfSupply) => change({ placeOfSupply })}
             error={fields.placeOfSupply}
-            hint={isInterState ? 'A different state from yours, so IGST applies.' : `Same state as yours, so CGST and ${stateTax} apply.`}
+            hint={
+              customer && customer.stateCode !== form.placeOfSupply
+                ? `Check this: the customer's state is ${stateName(customer.stateCode)}. ${isInterState ? 'IGST' : `CGST and ${stateTax}`} applies to the place chosen here.`
+                : isInterState
+                  ? 'A different state from yours, so IGST applies.'
+                  : `Same state as yours, so CGST and ${stateTax} apply.`
+            }
           />
+          <SelectField
+            label="Does reverse charge apply?"
+            value={form.reverseCharge}
+            onChange={(reverseCharge) => change({ reverseCharge })}
+            error={fields.reverseCharge}
+            hint="Yes means the buyer, not you, pays the GST."
+          >
+            <option value="">Choose</option>
+            <option value="no">No</option>
+            <option value="yes">Yes</option>
+          </SelectField>
+          {customer && !customer.supplyLocation && (
+            <p className="span-2 unsupported" role="alert">
+              Edit this customer and say whether they are in India, an SEZ or outside India.
+            </p>
+          )}
           <TextField
             label={first.label}
             type="date"
@@ -242,6 +312,11 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
             value={form[first.key]}
             onChange={(value) => change({ [first.key]: value, [last.key]: value ? addDays(value, business.paymentDays) : form[last.key] })}
             error={fields[first.key]}
+            hint={
+              !editing && latestDate && form[first.key] && form[first.key] < latestDate
+                ? `Check this: you already have an invoice dated ${formatDate(latestDate)}, so numbers would not follow dates.`
+                : undefined
+            }
           />
           <TextField
             label={last.label}
@@ -294,7 +369,9 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
                     line={line}
                     index={index}
                     items={items}
+                    date={form[first.key] || today}
                     amounts={preview.lines[index]}
+                    blocked={blocked.length > 0}
                     errorFor={(name) => fields[`lines.${index}.${name}`]}
                     onChange={(values) => changeLine(index, values)}
                     onRemove={lines.length > 1 ? () => removeLine(index) : null}
@@ -309,15 +386,42 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
           </button>
         </section>
 
+        {blocked.length > 0 && (
+          <div className="card unsupported" role="alert">
+            {blocked.map((message) => (
+              <p key={message}>{message}</p>
+            ))}
+          </div>
+        )}
+
         <section className="editor-end">
           <div className="card">
             <TextField label="Notes" optional multiline rows={2} value={form.notes} onChange={(notes) => change({ notes })} error={fields.notes} />
             <TextField label="Terms" optional multiline rows={3} value={form.terms} onChange={(terms) => change({ terms })} error={fields.terms} />
+            <Field label="Discount on the whole document" optional error={fields.discountValue} hint="Shared among the items before tax.">
+              {(props) => (
+                <div className="joined">
+                  <ScaledInput {...props} places={2} value={form.discountValue} onChange={(discountValue) => change({ discountValue: discountValue ?? 0 })} />
+                  <select value={form.discountType} onChange={(event) => change({ discountType: event.target.value })} aria-label="Document discount type">
+                    <option value="percent">%</option>
+                    <option value="amount">₹</option>
+                  </select>
+                </div>
+              )}
+            </Field>
+            {revising && (
+              <TextField label="Reason for the change" value={reason} onChange={(value) => { setReason(value); save.clearErrors(['reason']); }} error={fields.reason} />
+            )}
           </div>
           <div className="totals-box card" aria-live="polite">
+            {blocked.length > 0 ? (
+              <p>Tax and totals are not calculated for an unsupported transaction.</p>
+            ) : (
+            <>
             <dl className="totals">
               <TotalRow label="Amount" value={preview.gross} />
-              {preview.discount !== 0 && <TotalRow label="Discount" value={-preview.discount} />}
+              {preview.discount - onDocument !== 0 && <TotalRow label="Item discounts" value={onDocument - preview.discount} />}
+              {onDocument !== 0 && <TotalRow label="Discount on the document" value={-onDocument} />}
               <TotalRow label="Taxable value" value={preview.taxable} />
               {isInterState ? (
                 <TotalRow label="IGST" value={preview.igst} />
@@ -334,12 +438,14 @@ function Editor({ kind, business, today, note, customers, reloadCustomers, items
               </div>
             </dl>
             {preview.total > 0 && <p className="muted">{amountInWords(preview.total)}</p>}
+            </>
+            )}
           </div>
         </section>
 
         <FormError error={save.error} />
         <div className="form-actions">
-          <button type="submit" className="button primary" disabled={save.busy}>
+          <button type="submit" className="button primary" disabled={save.busy || blocked.length > 0}>
             {save.busy && <span className="spinner" aria-hidden="true" />}
             {save.busy ? 'Saving…' : `${editing ? 'Save' : 'Create'} ${kind.name.toLowerCase()}`}
           </button>
@@ -394,9 +500,15 @@ function TaxRoute({ from, to }) {
   );
 }
 
-function LineRow({ line, index, items, amounts, errorFor, onChange, onRemove }) {
+function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChange, onRemove }) {
+  const rates = ratesFor(date, line.hsnSac);
   const position = `item ${index + 1}`;
-  const errors = ['description', 'hsnSac', 'qtyMilli', 'unit', 'pricePaise', 'discountValue', 'rateBp'].map(errorFor).filter(Boolean);
+  const errors = ['description', 'hsnSac', 'qtyMilli', 'unit', 'pricePaise', 'discountValue', 'rateBp', 'supplyClass', 'confirmReason']
+    .map(errorFor)
+    .filter(Boolean);
+  const unchanged = line.kept && Object.entries(line.kept).every(([name, value]) => line[name] === value);
+  // Nothing to say about a line until it has a code.
+  const assessment = /^(\d{4}|\d{6}|\d{8})$/.test(line.hsnSac) && !unchanged ? assessLine({ ...line, taxable: amounts.taxable, qtyMilli: line.qtyMilli ?? 0 }, date) : null;
   const errorId = `line-${line.key}-errors`;
   const control = (name, label) => ({
     'aria-label': `${label}, ${position}`,
@@ -410,7 +522,8 @@ function LineRow({ line, index, items, amounts, errorFor, onChange, onRemove }) 
       onChange({ description, itemId: null });
       return;
     }
-    onChange({ description, itemId: item.id, hsnSac: item.hsnSac, unit: item.unit, pricePaise: item.pricePaise, rateBp: item.rateBp });
+    const { hsnSac, unit, pricePaise, rateBp, supplyClass } = item;
+    onChange({ description, itemId: item.id, hsnSac, unit, pricePaise, rateBp, supplyClass });
   };
 
   return (
@@ -479,15 +592,26 @@ function LineRow({ line, index, items, amounts, errorFor, onChange, onRemove }) 
         </td>
         <td>
           <select value={line.rateBp} onChange={(event) => onChange({ rateBp: Number(event.target.value) })} {...control('rateBp', 'GST rate')}>
-            {TAX_RATES.map((rate) => (
+            {!rates.includes(line.rateBp) && <option value={line.rateBp}>{formatRate(line.rateBp)} (not valid)</option>}
+            {rates.map((rate) => (
               <option key={rate} value={rate}>
                 {formatRate(rate)}
               </option>
             ))}
           </select>
+          {line.rateBp === 0 && (
+            <select value={line.supplyClass} onChange={(event) => onChange({ supplyClass: event.target.value })} aria-label={`Type of 0% sale, ${position}`}>
+              <option value="">0% type</option>
+              {SUPPLY_CLASSES.map(({ code, name }) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
         </td>
-        <td className="num money">{formatAmount(amounts.taxable)}</td>
-        <td className="num money">{formatAmount(amounts.cgst + amounts.sgst + amounts.igst)}</td>
+        <td className="num money">{blocked ? '—' : formatAmount(amounts.taxable)}</td>
+        <td className="num money">{blocked ? '—' : formatAmount(amounts.cgst + amounts.sgst + amounts.igst)}</td>
         <td>
           {onRemove && (
             <button type="button" className="icon-button remove" aria-label={`Remove ${position}`} title="Remove" onClick={onRemove}>
@@ -496,6 +620,33 @@ function LineRow({ line, index, items, amounts, errorFor, onChange, onRemove }) 
           )}
         </td>
       </tr>
+      {(unchanged || assessment?.status === 'verified') && (
+        <tr className="rate-status">
+          <td colSpan={10}>
+            <div>
+              {unchanged
+                ? 'Entered before the rate catalogue. It stays as it is unless you change it.'
+                : `Rate verified: ${assessment.rule.condition} (${assessment.rule.source}). Check that this describes your item.`}
+            </div>
+          </td>
+        </tr>
+      )}
+      {assessment?.status === 'unverified' && (
+        <tr className="rate-status unverified">
+          <td colSpan={10}>
+            <label>
+              Not verified for code {line.hsnSac}. {assessment.hint} Check with your accountant and write why you are using this rate. It is
+              saved permanently as confirmed by you.
+              <input
+                value={line.confirmReason}
+                maxLength={300}
+                onChange={(event) => onChange({ confirmReason: event.target.value })}
+                {...control('confirmReason', 'Reason for this rate')}
+              />
+            </label>
+          </td>
+        </tr>
+      )}
       {errors.length > 0 && (
         <tr className="row-error">
           <td colSpan={10} id={errorId}>

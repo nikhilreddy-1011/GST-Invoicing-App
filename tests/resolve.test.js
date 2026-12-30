@@ -9,7 +9,7 @@ import { userObjects } from '../server/books/remote.js';
 import { snapshotBook } from '../server/backup/snapshot.js';
 import { SqliteDatabase } from '../server/db/sqlite.js';
 import { TursoDatabase } from '../server/db/turso.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from '../scripts/fixtures/sample-book.js';
 import { openBook } from '../server/store.js';
 import { keyedSender } from '../client/src/requestKeys.js';
 import { api } from '../client/src/api.js';

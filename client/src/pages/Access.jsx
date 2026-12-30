@@ -43,7 +43,7 @@ export function AccessPage({ session, onDone, notice }) {
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={step} {...SWAP}>
               {step === 'sign-in' && <SignIn {...{ login, setLogin, onDone }} notice={message} onForgot={() => setMode('recover')} />}
-              {step === 'sign-up' && <SignUp {...{ login, setLogin }} demoMode={session.demoMode} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
+              {step === 'sign-up' && <SignUp {...{ login, setLogin }} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
               {step === 'recover' && (
                 <Recover {...{ login, setLogin }} onRecovered={(code) => setRecovery({ code, signedIn: false })} onBack={() => setMode('sign-in')} />
               )}
@@ -233,19 +233,14 @@ function SignInEmail({ request, onSent, onBack }) {
   );
 }
 
-/** Under the heading of the phone step. `delivery` is the server's: `demo` when no SMS is sent. */
-export const phoneStepIntro = (delivery) =>
-  delivery === 'demo' ? 'Your account is created after you verify your phone number.' : 'Your account is created as soon as you enter the SMS code.';
-
-function SignUp({ login, setLogin, demoMode, onCreated }) {
+function SignUp({ login, setLogin, onCreated }) {
   useTitle('Sign up');
   const isEmail = login.includes('@');
   const [form, setForm] = useState({ fullName: '', email: isEmail ? login : '', phone: isEmail ? '' : login, password: '', confirmPassword: '' });
-  const [loadSample, setLoadSample] = useState(true);
   const [request, setRequest] = useState(null);
   // After the email code: the SMS code that was sent to the new number.
   const [sms, setSms] = useState(null);
-  const signUp = useAction(async () => setRequest(await api.post('/sign-up', { ...form, loadSample })));
+  const signUp = useAction(async () => setRequest(await api.post('/sign-up', form)));
   const fields = signUp.error?.fields ?? {};
   const change = (values) => {
     setForm({ ...form, ...values });
@@ -261,7 +256,7 @@ function SignUp({ login, setLogin, demoMode, onCreated }) {
     return (
       <>
         <Steps current={3} />
-        <Heading title="Verify Your Phone">{phoneStepIntro(sms.delivery)}</Heading>
+        <Heading title="Verify Your Phone">Your account is created after you verify your phone number.</Heading>
         <CodeForm
           key="sms"
           sms
@@ -320,7 +315,7 @@ function SignUp({ login, setLogin, demoMode, onCreated }) {
           setLogin(phone);
         }}
         error={fields.phone}
-        hint={`An Indian mobile number. ${demoMode ? "You'll verify your phone number after email verification." : 'We send it a code by SMS.'}`}
+        hint="An Indian mobile number. We send it a code by SMS."
         autoComplete="tel"
       />
       <NewPasswordField label="Password" value={form.password} onChange={(password) => change({ password })} error={fields.password} person={form} />
@@ -331,20 +326,10 @@ function SignUp({ login, setLogin, demoMode, onCreated }) {
         error={fields.confirmPassword}
         autoComplete="new-password"
       />
-      <fieldset className="choices">
-        <legend>Start with</legend>
-        <Choice checked={loadSample} onChange={() => setLoadSample(true)} title="A sample business">
-          Invoices to try the app
-        </Choice>
-        <Choice checked={!loadSample} onChange={() => setLoadSample(false)} title="An empty book">
-          For your own business
-        </Choice>
-      </fieldset>
       {Object.keys(fields).length === 0 && <FormError error={signUp.error} />}
       <SubmitButton busy={signUp.busy} busyLabel="Sending the code">
         Create Account
       </SubmitButton>
-      {demoMode && <p className="signup-note">Please use sample information only. Test accounts and records may be cleared when the server restarts.</p>}
     </AccessForm>
   );
 }
@@ -485,18 +470,6 @@ function RecoveryProof({ value, onChange, error }) {
       hint="Shown when your account was made. If you do not have it, ask the person who runs this app."
       autoComplete="off"
     />
-  );
-}
-
-function Choice({ checked, onChange, title, children }) {
-  return (
-    <label className={checked ? 'choice chosen' : 'choice'}>
-      <input type="radio" name="start" checked={checked} onChange={onChange} />
-      <span>
-        <strong>{title}</strong>
-        <small>{children}</small>
-      </span>
-    </label>
   );
 }
 

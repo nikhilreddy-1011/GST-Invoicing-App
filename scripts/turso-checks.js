@@ -7,7 +7,7 @@ import { saveBusiness } from '../server/services/business.js';
 import { createCreditNote } from '../server/services/creditNotes.js';
 import { createInvoice, getInvoice } from '../server/services/invoices.js';
 import { recordPayment } from '../server/services/payments.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { monthlySummary } from '../server/services/summary.js';
 
 const TODAY = '2026-12-28';
@@ -23,6 +23,12 @@ const COPIED = [
   'payments',
   'credit_notes',
   'credit_note_lines',
+  'debit_notes',
+  'rate_confirmations',
+  'debit_note_lines',
+  'refunds',
+  'invoice_revisions',
+  'images',
   'activity',
   'request_receipts',
   'skipped_numbers',
@@ -168,8 +174,9 @@ export async function runChecks(db, log = () => {}) {
       discountType: 'percent',
       discountValue: 0,
       rateBp: 1800,
+      confirmReason: 'Test data only: not a real supply',
     };
-    const input = { customerId: customer.id, placeOfSupply: customer.stateCode, shipTo: '', notes: '', terms: '', invoiceDate: TODAY, dueDate: TODAY };
+    const input = { customerId: customer.id, placeOfSupply: customer.stateCode, shipTo: '', reverseCharge: 'no', notes: '', terms: '', invoiceDate: TODAY, dueDate: TODAY };
     large = await createInvoice(db, { ...input, lines: Array.from({ length: 100 }, () => line) }, TODAY);
     assert.equal(large.lines.length, 100);
     await createCreditNote(

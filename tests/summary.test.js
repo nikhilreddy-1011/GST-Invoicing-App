@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from '../scripts/fixtures/sample-book.js';
 import { monthlySummary, summaryToCsv } from '../server/services/summary.js';
-import { line, startReadyApp, temporaryStore, TODAY } from './helpers.js';
+import { CONFIRMED, line, startReadyApp, temporaryStore, TODAY } from './helpers.js';
 
 const table = (summary, id) => summary.tables.find((entry) => entry.id === id).rows;
 
@@ -11,9 +11,9 @@ describe('Monthly summary', () => {
   let summary;
   before(async () => {
     app = await startReadyApp();
-    await app.invoice(app.local, [line({ pricePaise: 100000 }), line({ pricePaise: 5000, rateBp: 0, hsnSac: '4820' })]);
+    await app.invoice(app.local, [line({ pricePaise: 100000 }), line({ pricePaise: 5000, rateBp: 0, hsnSac: '4820', supplyClass: 'nil', ...CONFIRMED })]);
     await app.invoice(app.distant, [line({ pricePaise: 200000 })]);
-    await app.invoice(app.consumer, [line({ pricePaise: 50000, rateBp: 500 })]);
+    await app.invoice(app.consumer, [line({ pricePaise: 50000, rateBp: 500, ...CONFIRMED })]);
     const { body: large } = await app.invoice(app.consumer, [line({ pricePaise: 100_000_00, qtyMilli: 2000 })]);
     const { body: wrong } = await app.invoice(app.local, [line({ pricePaise: 900000 })]);
     await app.send('POST', `/api/invoices/${wrong.id}/cancel`, { reason: 'Mistake' });
@@ -76,7 +76,7 @@ describe('Monthly summary', () => {
 
   it('exports CSV and JSON with the same figures', async () => {
     const csv = (await app.send('GET', '/api/summary/2026-12/csv?table=b2b')).bytes.toString();
-    assert.match(csv, /Local Ltd,INV\/26-27\/0001,25 Dec 2026,1230\.00,Maharashtra \(27\),18%,1000\.00,0\.00,90\.00,90\.00/);
+    assert.match(csv, /Local Ltd,INV\/26-27\/0001,2026-12-25,1230\.00,Maharashtra \(27\),18%,1000\.00,0\.00,90\.00,90\.00/);
     const { body } = await app.send('GET', '/api/summary/2026-12/json');
     assert.equal(body.totals.net.taxable, 103550);
     assert.equal(body.tables.b2b.rows[0].ratePercent, 18);

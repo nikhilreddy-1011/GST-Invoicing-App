@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, FileSearch, X } from 'lucide-react';
 import { formatRupees } from '../../../shared/money.js';
+import { financialYear, todayInIndia } from '../../../shared/dates.js';
 
 const STATE_LABELS = {
   unpaid: 'Unpaid',
@@ -97,6 +98,12 @@ export function Pager({ page, pages, onChange }) {
 }
 
 /** The search box and date range that the list screens share. */
+/** This financial year and the five before it. */
+export function recentYears() {
+  const current = Number(financialYear(todayInIndia()).slice(0, 2));
+  return Array.from({ length: 6 }, (_, back) => `${current - back}-${current - back + 1}`);
+}
+
 export function FilterBar({ filters, setFilter, clear, active, searchLabel, dates = true, children }) {
   return (
     <search className="filters">
@@ -107,6 +114,17 @@ export function FilterBar({ filters, setFilter, clear, active, searchLabel, date
       {children}
       {dates && (
         <>
+          <label>
+            <span>Financial year</span>
+            <select value={filters.fy ?? ''} onChange={(event) => setFilter('fy', event.target.value)}>
+              <option value="">All years</option>
+              {recentYears().map((year) => (
+                <option key={year} value={year}>
+                  20{year}
+                </option>
+              ))}
+            </select>
+          </label>
           <label>
             <span>From</span>
             <input type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => setFilter('from', event.target.value)} />

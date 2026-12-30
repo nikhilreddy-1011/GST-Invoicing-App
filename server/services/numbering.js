@@ -58,6 +58,8 @@ export async function setFirstInvoiceNumber(db, date, nextNumber) {
     if (await tx.get('SELECT 1 FROM invoices WHERE fy = ? LIMIT 1', [fy])) {
       throw conflict('The first number can only be set before the first invoice of the financial year.');
     }
+    const used = (await tx.get("SELECT MAX(last) AS last FROM skipped_numbers WHERE document = 'invoice' AND fy = ?", [fy]))?.last ?? 0;
+    if (nextNumber <= used) throw conflict(`Numbers up to ${used} were already used this year. Choose ${used + 1} or higher.`);
     await tx.run(
       `INSERT INTO counters (document, fy, last_seq) VALUES ('invoice', ?, ?)
        ON CONFLICT (document, fy) DO UPDATE SET last_seq = excluded.last_seq`,

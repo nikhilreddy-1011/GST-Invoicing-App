@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased (GST limits and rate checks, not yet deployed)
+
+- **Unsupported, and blocked:** real estate and construction, tobacco and pan masala, export and SEZ supplies, and reverse charge.
+- A rate is checked against a small dated catalogue. Any other rate needs a written reason, is kept in a record that cannot be changed, and is marked "confirmed by hand, not officially verified" on the invoice.
+- Each customer needs a location (India, SEZ or outside India), and each invoice an answer about reverse charge.
+- Unsupported invoices issued earlier cannot be edited. They can be cancelled or credited. A debit note needs a confirmation, and is refused where tax follows the retail price.
+- Each account's database is upgraded to version 7. **Read [docs/RECOVERY.md](docs/RECOVERY.md#before-an-upgrade-and-how-to-go-back) before deploying.**
+
+## Unreleased (complete invoicing, not yet deployed)
+
+- Invoices can be edited until a payment or note is recorded on them, with a reason and a history.
+- Debit notes, price-reduction credit notes, and refunds with a history. Payment receipts.
+- GST rates are checked against the date and HSN code. Nil-rated, exempt and non-GST sales are shown apart.
+- A discount on the whole document. Declaration and signature picture on documents. Each document keeps the logo it was made with.
+- Customers and items can be deleted when nothing uses them. Item descriptions. Filters by state, registration and financial year.
+- GST summary for a month, quarter or financial year. Paid and unpaid figures for any dates on the dashboard. CSV dates are written as YYYY-MM-DD.
+- Sample data, fixed codes and test modes are removed. `DEMO_MODE`, `LOCAL_TEST_MODE` and `SMS_PROVIDER=mock` stop the app at start. A phone number verified in a test mode must be verified again.
+- Each account's database is upgraded to version 6. An older app refuses to open it.
+
+## Unreleased (Phase 1: permanent storage and safe numbering, not yet deployed)
+
+- The app does not start on a server that would keep records in temporary storage. `DEMO_MODE` is refused on a server.
+- No screen shows test or demo wording or a fixed code.
+- A restore carries the numbers already used into the backup, so none is given out twice. When the app cannot tell which were used, nothing is restored until the last numbers are entered (`--last` for `scripts/recovery.js`).
+
 ## Unreleased (security fixes, not yet deployed)
 
 - `DEMO_MODE=true` for a public demonstration: mock SMS with `123456` on a hosted server, real email codes, data in a folder of its own, and a notice on screen. It can be switched on over a Turso setup, which is then not opened.

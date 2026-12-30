@@ -52,9 +52,17 @@ export async function customerStatement(db, customerId, from, to) {
          FROM credit_notes c JOIN invoices i ON i.id = c.invoice_id
          WHERE i.customer_id = @customerId AND c.status = 'issued' AND c.note_date <= @to
        UNION ALL
+       SELECT d.note_date, 2, 'Debit note', d.number, d.total, NULL
+         FROM debit_notes d JOIN invoices i ON i.id = d.invoice_id
+         WHERE i.customer_id = @customerId AND d.status = 'issued' AND d.note_date <= @to
+       UNION ALL
        SELECT p.payment_date, 3, 'Payment', TRIM(i.number || ' ' || p.reference), NULL, p.amount
          FROM payments p JOIN invoices i ON i.id = p.invoice_id
-         WHERE i.customer_id = @customerId AND p.payment_date <= @to
+         WHERE i.customer_id = @customerId AND p.voided_at = '' AND p.payment_date <= @to
+       UNION ALL
+       SELECT r.refund_date, 4, 'Refund', TRIM(i.number || ' ' || r.reference), r.amount, NULL
+         FROM refunds r JOIN invoices i ON i.id = r.invoice_id
+         WHERE i.customer_id = @customerId AND r.voided_at = '' AND r.refund_date <= @to
        ORDER BY 1, 2, 4`,
       { customerId, to },
     );
@@ -93,6 +101,11 @@ export async function salesRegister(db, from, to) {
          taxable, igst, cgst, sgst, round_off AS roundOff, total
        FROM invoices WHERE status = 'issued' AND invoice_date BETWEEN @from AND @to
        UNION ALL
+       SELECT d.note_date, 'Debit note', d.number, i.customer_name, i.customer_gstin,
+         d.taxable, d.igst, d.cgst, d.sgst, d.round_off, d.total
+       FROM debit_notes d JOIN invoices i ON i.id = d.invoice_id
+       WHERE d.status = 'issued' AND d.note_date BETWEEN @from AND @to
+       UNION ALL
        SELECT c.note_date, 'Credit note', c.number, i.customer_name, i.customer_gstin,
          -c.taxable, -c.igst, -c.cgst, -c.sgst, -c.round_off, -c.total
        FROM credit_notes c JOIN invoices i ON i.id = c.invoice_id
@@ -124,6 +137,10 @@ export async function itemSales(db, from, to) {
          SELECT l.description, l.hsn_sac, l.unit, l.qty_milli AS qty, l.taxable, l.cgst + l.sgst + l.igst AS tax, l.invoice_id
          FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
          WHERE i.status = 'issued' AND i.invoice_date BETWEEN @from AND @to
+         UNION ALL
+         SELECT l.description, l.hsn_sac, l.unit, 0, dl.taxable, dl.cgst + dl.sgst + dl.igst, NULL
+         FROM debit_note_lines dl JOIN debit_notes d ON d.id = dl.debit_note_id JOIN invoice_lines l ON l.id = dl.invoice_line_id
+         WHERE d.status = 'issued' AND d.note_date BETWEEN @from AND @to
          UNION ALL
          SELECT l.description, l.hsn_sac, l.unit, -cl.qty_milli, -cl.taxable, -(cl.cgst + cl.sgst + cl.igst), NULL
          FROM credit_note_lines cl JOIN credit_notes c ON c.id = cl.credit_note_id JOIN invoice_lines l ON l.id = cl.invoice_line_id

@@ -151,7 +151,7 @@ describe('backup sets and recovery', () => {
 
   test('a declared recovery starts a series that was never used', async () => {
     const userId = (await app.accounts.find(person.email)).id;
-    assert.deepEqual(await declareRecovery(app.accounts, userId, 'test'), { invoice: 'R-01', credit_note: 'C-01', quotation: 'Q-01' });
+    assert.deepEqual(await declareRecovery(app.accounts, userId, 'test'), { invoice: 'R-01', credit_note: 'C-01', quotation: 'Q-01', debit_note: 'D-01' });
     assert.equal((await declareRecovery(app.accounts, userId, 'test again')).invoice, 'R-02');
     assert.equal((await app.accounts.journal.verify(await app.accounts.uid(userId))).ok, true);
   });

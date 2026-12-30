@@ -1,4 +1,3 @@
-import { formatDate } from '../../shared/dates.js';
 import { stateLabel } from '../../shared/gst.js';
 import { formatQuantity, formatRate, toDecimal } from '../../shared/money.js';
 
@@ -13,7 +12,8 @@ const EXPORT_FORMATS = {
   rate: formatRate,
   quantity: (value) => (value < 0 ? `-${formatQuantity(-value)}` : formatQuantity(value)),
   state: stateLabel,
-  date: formatDate,
+  // Spreadsheets read this form as a date and sort it correctly.
+  date: (value) => value,
   number: String,
   // Excel runs text that starts with these characters as a formula. A leading apostrophe stops that.
   text: (value) => (/^[=+\-@\t\r]/.test(value) ? `'${value}` : value),

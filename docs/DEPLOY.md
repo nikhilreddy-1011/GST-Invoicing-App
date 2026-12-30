@@ -47,9 +47,9 @@ A new service: in the dashboard choose **New > Blueprint** and pick the reposito
 | `FAST2SMS_API_KEY` | your key, typed only into Render |
 | `FAST2SMS_OTP_ID` | your Smart OTP template ID |
 
-Never set `LOCAL_TEST_MODE` or `SMS_PROVIDER=mock` here: the server refuses to start. For the Fast2SMS account see [Phone codes by SMS](../README.md#phone-codes-by-sms). Without the two values, the server runs but nobody can sign up or change a phone number.
+Remove `DEMO_MODE`, `LOCAL_TEST_MODE` and `SMS_PROVIDER=mock` if they are there from an earlier version: the server refuses to start with them. For the Fast2SMS account see [Phone codes by SMS](../README.md#phone-codes-by-sms). Without the two values, the server runs but nobody can sign up or change a phone number.
 
-Do not set `PORT` (Render sets it), `ADMIN_*` or `LOAD_SAMPLE_DATA`. `ALLOW_SIGN_UP=false` stops strangers from creating accounts, after you have made yours.
+Do not set `PORT` (Render sets it) or `ADMIN_*`. `ALLOW_SIGN_UP=false` stops strangers from creating accounts, after you have made yours.
 
 With local files (not on the free plan) the database is a folder, `accounts.db` plus `books/<account>/`, named by `DATA_DIR`.
 
@@ -60,7 +60,7 @@ With local files (not on the free plan) the database is a folder, `accounts.db` 
 ## 4. Check the live site
 
 1. `https://YOUR-VERCEL-ADDRESS/api/health` shows `"status":"ok"`.
-2. Sign up with your own email and phone, sign out, sign in with the emailed code. Both the email and the SMS must arrive, and `123456` must be refused.
+2. Sign up with your own email and phone, sign out, sign in with the emailed code. Both the email and the SMS must arrive.
 3. Use **Forgot password?**. The link must start with the Vercel address.
 4. Reload the page on `/invoices`.
 5. Make an invoice, open its PDF, then redeploy on Render. The invoice must still be there.
@@ -73,24 +73,13 @@ Requests go through Vercel and Render's own proxy before they reach the app. Wit
 
 The server has an opt-in fix. Set `PROXY_SECRET` (at least 32 random characters) on Render and make Vercel send the same value as the `x-proxy-secret` header. Only then is the visitor's address taken from `X-Forwarded-For`. Vercel cannot add a secret header with `rewrites`; it needs a [request header transform](https://vercel.com/docs/routing/rewrites) in `routes`, which replaces the `rewrites` and `headers` blocks of `vercel.json`. **That change has not been made or tested.** Try it on a preview deployment first. To see which address the app uses, set `LOG_CLIENT_IP=true` for a short time.
 
-## Public demo
+## Where records are kept, and when the app refuses to start
 
-For showing the app to reviewers, never for real work. On a service that already works, add one variable and redeploy:
+Business records must survive a restart, a new deploy and a sleeping server. The app does not start when:
 
-| Variable | Value |
-|---|---|
-| `DEMO_MODE` | `true` |
-
-`APP_URL`, `RESEND_API_KEY`, `MAIL_DOMAIN`, `NODE_ENV` and `TRUST_PROXY` stay as they are. Email codes are real, so Resend must be set up with a verified domain.
-
-While the demo is on, the app does not read `DB_DRIVER`, the `TURSO_`, `ADMIN_` and `FAST2SMS_` variables, `RECOVERY_KEY`, `RECOVERY_EMAIL`, `SMS_PROVIDER` or `DATA_DIR`. Leave them in place. It opens no connection to Turso. `LOCAL_TEST_MODE` must not be set, or the server refuses to start.
-
-- The phone code is always `123456` and no SMS is sent, so a verified number proves nothing. The email code is real.
-- Data is kept in `data-demo` on the service itself. A free service loses it at every deploy, restart or sleep.
-- **Accounts in your real database cannot sign in while the demo is on.** Reviewers sign up for new accounts. With `ALLOW_SIGN_UP=false` they cannot.
-- Limits stay on: 5 tries per code, 5 SMS codes an hour per number and per account, 60 per connection, `SMS_DAILY_LIMIT` (100) a day, and 30 emails an hour per connection.
-
-To go back, remove `DEMO_MODE` and redeploy. The app connects to the database in your settings again.
+- it runs on a hosting service with local SQLite files that are not on an attached disk (Render's free plan has none, so use `DB_DRIVER=turso` there);
+- `NODE_ENV=production` and `DATA_DIR` is a temporary folder;
+- it runs on a server, `TURSO_DATABASE_URL` is set and `DB_DRIVER` is not.
 
 ## Move your local data to Render
 

@@ -3,18 +3,14 @@ import { AttemptLimiter } from '../accounts.js';
 import { endOtherSessions, endSession, listSessions, sessionUserId, startSession } from '../auth.js';
 import { EmailCodes } from '../emailCodes.js';
 import { AppError, invalidField } from '../errors.js';
-import { isLocalRequest } from '../localRequest.js';
 import { PasswordResets, RESET_MINUTES } from '../passwordResets.js';
 import { PhoneCodes } from '../phoneCodes.js';
 import { SMS_MINUTES } from '../sms.js';
 import { hashPassword } from '../passwords.js';
-import { loadSampleData } from '../services/sample.js';
 import * as v from '../validation.js';
 import { normalizePhone } from '../../shared/phone.js';
 
 const HOUR_MS = 60 * 60 * 1000;
-// Only for testing on the developer's own computer. See isDevelopment below.
-const LOCAL_TEST_CODE = '123456';
 // Failed sign ins and sign-up requests from one connection in an hour. Behind a proxy many people
 // can share one address, so for sign in this never stops someone who has not failed themselves.
 const MAX_PER_CONNECTION = 100;
@@ -25,7 +21,7 @@ const MAX_PER_PASSWORD = 10;
 const maskEmail = (email) => email.replace(/^(.)[^@]*/, '$1***');
 
 /** Routes that work before signing in: sign in, sign up and a forgotten password. */
-export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode, sms, smsDailyLimit }) {
+export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit }) {
   const codes = new EmailCodes(accounts.db, mailer, { now });
   const resets = new PasswordResets(accounts.db, { now });
   const perAddress = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
@@ -37,8 +33,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   const countAttempt = (req, kind) => attemptsPerConnection.reserve(`${kind}-from:${req.ip}`, 'Too many attempts from this connection.');
 
   const phoneCodes = new PhoneCodes(accounts.db, sms, { now });
-  // Visitors of the demo can all appear to come from one address, and its SMS cost nothing.
-  const smsPerConnection = new AttemptLimiter(accounts.db, { max: sms.demo ? 60 : 10, lockMs: HOUR_MS, now });
+  const smsPerConnection = new AttemptLimiter(accounts.db, { max: 10, lockMs: HOUR_MS, now });
   const smsPerNumber = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
   const smsPerRequester = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
   // The most this app may spend in one day, however many people or addresses ask.
@@ -103,16 +98,11 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     await limiter.reserve(`mail-${purpose}:${email.toLowerCase()}`, 'Too many emails to this address.');
   };
 
-  const isDevelopment = (req) => localTestCode && isLocalRequest(req);
-
   /** The second step of signing in. No session exists until its code has been typed in. */
   const sendSignInCode = async (req, { userId, email, payload }) => {
-    const fixedCode = isDevelopment(req) ? LOCAL_TEST_CODE : undefined;
-    if (!fixedCode) {
-      if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet, so nobody can sign in. Ask the person who runs it.');
-      await countEmail(req, email, 'login');
-    }
-    const challenge = await codes.start({ purpose: 'login', email, userId, payload, fixedCode });
+    if (!mailer.usable) throw new AppError(503, 'This server cannot send email yet, so nobody can sign in. Ask the person who runs it.');
+    await countEmail(req, email, 'login');
+    const challenge = await codes.start({ purpose: 'login', email, userId, payload });
     return { step: 'code', email: maskEmail(email), ...challenge };
   };
 
@@ -129,13 +119,12 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       hasAccounts: await accounts.any(),
       allowSignUp: allowSignUp && mailer.usable,
       sendsEmail: mailer.sends,
-      demoMode: Boolean(sms.demo),
     });
   });
 
   app.post('/api/sign-up', async (req, res) => {
     if (!allowSignUp) throw new AppError(403, 'New accounts are switched off on this server.');
-    const { fullName, email, phone, password, loadSample } = v.parse(v.signUpSchema, req.body);
+    const { fullName, email, phone, password } = v.parse(v.signUpSchema, req.body);
     // No email code is sent if the SMS step could never follow.
     sms.assertReady(req);
     await countAttempt(req, 'sign-up');
@@ -156,7 +145,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       }
       return res.status(202).json(codes.challenge(id));
     }
-    const payload = { fullName, phone, passwordHash, loadSample };
+    const payload = { fullName, phone, passwordHash };
     return res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
   });
   // Step two of signing up: the email code. It only leads on to the SMS; there is no account yet.
@@ -199,7 +188,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   app.post('/api/sign-up/phone', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
     sms.assertReady(req);
-    const { userId, recoveryCode, loadSample } = await phoneCodes.verify({
+    const { userId, recoveryCode } = await phoneCodes.verify({
       id: input.challenge,
       purpose: 'sign-up',
       code: input.code,
@@ -207,21 +196,11 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       ended: async (row) => accounts.pool?.release(JSON.parse(row.payload_json).email),
       complete: async (row, claim) => {
         const payload = JSON.parse(row.payload_json);
-        const made = await accounts.create({ ...payload, phoneVerifiedBy: sms.name, claim });
-        return { ...made, loadSample: payload.loadSample };
+        return await accounts.create({ ...payload, phoneVerifiedBy: sms.name, claim });
       },
     });
-    if (loadSample) {
-      try {
-        await loadSampleData((await accounts.book(userId)).db, clock());
-      } catch (error) {
-        // The account exists, so its owner must still get the recovery code.
-        if (!accounts.remote) throw error;
-        logger.warn('The sample data was not loaded', { userId });
-      }
-    }
     await startSession(accounts.db, userId, req, res);
-    logger.info('Account created', { userId, sampleData: loadSample });
+    logger.info('Account created', { userId });
     res.status(201).json({ recoveryCode });
   });
   app.post('/api/sms/resend', async (req, res) => {
@@ -248,8 +227,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
         beforeSending: async (email, purpose) => {
           if (purpose === 'sign-up') await accounts.pool?.assertAvailable();
           await countEmail(req, email, purpose);
-        },
-        isDevelopment: isDevelopment(req),
+        }
       }),
     );
   });
@@ -279,10 +257,6 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
   // Step two: the code from the email.
   app.post('/api/login/verify', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
-    // A request made with the test code works only where the test code works.
-    if ((await codes.find(input.challenge, 'login'))?.payload.development && !isDevelopment(req)) {
-      throw invalidField('code', 'This code is not correct. Check it and try again.');
-    }
     const { email, userId, payload } = await codes.redeem(input.challenge, 'login', input.code);
     if (payload.confirmEmail) await accounts.confirmEmail(userId, email);
     await startSession(accounts.db, userId, req, res, { remember: payload.remember });

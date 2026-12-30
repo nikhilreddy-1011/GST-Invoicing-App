@@ -107,7 +107,7 @@ async function checkHistory(journal, account, source) {
 
 async function totals(db) {
   const sum = (table, column) => db.get(`SELECT COUNT(*) AS count, COALESCE(SUM(${column}), 0) AS paise FROM ${table}`);
-  return { invoices: await sum('invoices', 'total'), creditNotes: await sum('credit_notes', 'total'), payments: await sum('payments', 'amount') };
+  return { invoices: await sum('invoices', 'total'), creditNotes: await sum('credit_notes', 'total'), debitNotes: await sum('debit_notes', 'total'), refunds: await sum('refunds', 'amount'), payments: await sum('payments', 'amount') };
 }
 
 /** The spare to restore into: the one of an earlier try, emptied again, or a new one. */

@@ -6,11 +6,13 @@ import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
 import { Empty, FilterBar, Loaded, Money, PageHeader } from '../components/display.jsx';
+import { DeleteDialog } from '../components/DeleteDialog.jsx';
 import { AmountField, FormActions, FormError, SelectField, TextField } from '../components/forms.jsx';
-import { TAX_RATES, UNITS } from '../../../shared/gst.js';
+import { ratesFor, SUPPLY_CLASSES, UNITS } from '../../../shared/gst.js';
+import { todayInIndia } from '../../../shared/dates.js';
 import { formatRate } from '../../../shared/money.js';
 
-const EMPTY = { name: '', kind: 'goods', hsnSac: '', unit: 'NOS', pricePaise: null, rateBp: 1800 };
+const EMPTY = { name: '', kind: 'goods', description: '', hsnSac: '', unit: 'NOS', pricePaise: null, rateBp: 1800, supplyClass: '' };
 
 export function ItemsPage() {
   useTitle('Items');
@@ -18,6 +20,7 @@ export function ItemsPage() {
   const { filters, setFilter, clear, active } = useFilters(['q', 'archived']);
   const list = useLoad(`/items${query({ q: filters.q, archived: filters.archived })}`);
   const [editing, setEditing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const archive = useAction(async (item) => {
     await api.post(`/items/${item.id}/${item.archived ? 'restore' : 'archive'}`);
     toast(item.archived ? `${item.name} restored.` : `${item.name} archived.`);
@@ -64,7 +67,10 @@ export function ItemsPage() {
                 <tbody>
                   {items.map((item) => (
                     <tr key={item.id}>
-                      <td>{item.name}</td>
+                      <td>
+                        {item.name}
+                        {item.description && <small className="muted block">{item.description}</small>}
+                      </td>
                       <td>{item.kind === 'goods' ? 'Goods' : 'Service'}</td>
                       <td>{item.hsnSac}</td>
                       <td>{item.unit}</td>
@@ -85,6 +91,9 @@ export function ItemsPage() {
                         >
                           {item.archived ? 'Restore' : 'Archive'}
                         </button>
+                        <button type="button" className="link" aria-label={`Delete ${item.name}`} onClick={() => setDeleting(item)}>
+                          Delete
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -95,6 +104,19 @@ export function ItemsPage() {
         }
       </Loaded>
       <AnimatePresence>
+        {deleting && (
+          <DeleteDialog
+            key="delete"
+            path={`/items/${deleting.id}`}
+            name={deleting.name}
+            explanation="Invoices that used this item keep their own copy of it."
+            onClose={() => setDeleting(null)}
+            onDone={() => {
+              setDeleting(null);
+              list.reload();
+            }}
+          />
+        )}
         {editing && (
           <Dialog title={editing.id ? 'Edit item' : 'Add item'} onClose={() => setEditing(null)}>
             <ItemForm
@@ -126,6 +148,7 @@ function ItemForm({ item, onClose, onSaved }) {
   });
   const fields = save.error?.fields ?? {};
   const isService = form.kind === 'service';
+  const rates = ratesFor(todayInIndia(), form.hsnSac);
 
   return (
     <form
@@ -137,6 +160,14 @@ function ItemForm({ item, onClose, onSaved }) {
     >
       <div className="form-grid two">
         <TextField label="Name" className="span-2" value={form.name} onChange={(name) => change({ name })} error={fields.name} autoFocus />
+        <TextField
+          label="Description"
+          optional
+          className="span-2"
+          value={form.description}
+          onChange={(description) => change({ description })}
+          error={fields.description}
+        />
         <SelectField label="Type" value={form.kind} onChange={(kind) => change({ kind, unit: kind === 'service' ? 'NA' : 'NOS' })} error={fields.kind}>
           <option value="goods">Goods</option>
           <option value="service">Service</option>
@@ -164,12 +195,23 @@ function ItemForm({ item, onClose, onSaved }) {
           error={fields.rateBp}
           hint="Confirm the rate with your CA."
         >
-          {TAX_RATES.map((rate) => (
+          {!rates.includes(form.rateBp) && <option value={form.rateBp}>{formatRate(form.rateBp)} (not valid)</option>}
+          {rates.map((rate) => (
             <option key={rate} value={rate}>
               {formatRate(rate)}
             </option>
           ))}
         </SelectField>
+        {form.rateBp === 0 && (
+          <SelectField label="Type of 0% sale" optional value={form.supplyClass} onChange={(supplyClass) => change({ supplyClass })} error={fields.supplyClass}>
+            <option value="">Not set</option>
+            {SUPPLY_CLASSES.map(({ code, name }) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </SelectField>
+        )}
         <AmountField label="Price before GST ₹" value={form.pricePaise} onChange={(pricePaise) => change({ pricePaise })} error={fields.pricePaise} />
       </div>
       {Object.keys(fields).length === 0 && <FormError error={save.error} />}

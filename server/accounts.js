@@ -173,8 +173,6 @@ export class Accounts {
     this.books = new Map();
     // Accounts being deleted, or deleted since the app started. A new account never takes one of these ids.
     this.removed = new Set();
-    // True only with SMS_PROVIDER=mock, on a developer's computer.
-    this.trustMockPhones = false;
     this.limiter = new AttemptLimiter(this.db, { max: MAX_WRONG_PASSWORDS, lockMs: LOCK_MS, now });
   }
 
@@ -279,7 +277,7 @@ export class Accounts {
 
   /** SQL that is true for a phone number whose owner was proved. */
   get phoneProved() {
-    return this.trustMockPhones ? 'phone_verified_at IS NOT NULL' : "(phone_verified_at IS NOT NULL AND phone_verified_by = 'fast2sms')";
+    return "(phone_verified_at IS NOT NULL AND phone_verified_by = 'fast2sms')";
   }
 
   async any() {

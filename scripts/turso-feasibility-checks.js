@@ -14,7 +14,7 @@ import { setVersion } from '../server/migrate.js';
 import { createInvoice } from '../server/services/invoices.js';
 import { takeNextNumber } from '../server/services/numbering.js';
 import { recordPayment } from '../server/services/payments.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { monthlySummary } from '../server/services/summary.js';
 import { BOOK_STEPS, BOOK_VERSION } from '../server/store.js';
 import { businessSchema } from '../server/validation.js';
@@ -24,6 +24,12 @@ import * as lab from './turso-feasibility-lib.js';
 const CHILD = fileURLToPath(new URL('./turso-feasibility-child.js', import.meta.url));
 const BOOK_TABLES = [
   'activity',
+  'refunds',
+  'rate_confirmations',
+  'debit_note_lines',
+  'debit_notes',
+  'invoice_revisions',
+  'images',
   'payments',
   'credit_note_lines',
   'credit_notes',
@@ -174,6 +180,7 @@ export async function runFeasibility({
       dueDate: today,
       placeOfSupply: customer.stateCode,
       shipTo: '',
+      reverseCharge: 'no',
       notes: '',
       terms: '',
       lines: [

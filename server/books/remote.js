@@ -9,6 +9,8 @@ import { AppError } from '../errors.js';
 import { copyRows, snapshotBook, takeLease } from '../backup/snapshot.js';
 import { SqliteDatabase } from '../db/sqlite.js';
 import { migrate, setVersion } from '../migrate.js';
+import { carryNumbers } from '../numberingGuard.js';
+import { todayInIndia } from '../../shared/dates.js';
 import { BOOK_STEPS, BOOK_VERSION, checkBackup, openBook } from '../store.js';
 import { scrub } from './secrets.js';
 import { quarantine } from './slots.js';
@@ -26,12 +28,18 @@ const OWNER_TABLE = `CREATE TABLE _owner (
 /** Everything a book contains. Children before parents, so that no reference is left hanging. */
 const VIEWS = ['invoice_balances'];
 const TABLES = [
+  'rate_confirmations',
   'request_receipts',
   'skipped_numbers',
   'recovery_series',
   'maintenance',
   'data_generation',
   'activity',
+  'refunds',
+  'debit_note_lines',
+  'debit_notes',
+  'invoice_revisions',
+  'images',
   'payments',
   'credit_note_lines',
   'credit_notes',
@@ -184,7 +192,7 @@ export class RemoteBooks {
       const store = new RemoteStore(
         db,
         dir,
-        (file) => this.restore(userId, file),
+        (file, options) => this.restore(userId, file, options),
         () => this.connectTo(slot),
       );
       this.cache.set(userId, { key, store });
@@ -197,11 +205,15 @@ export class RemoteBooks {
    * there. Only then does the account switch over, in one step. Until that step the old data
    * is untouched, and afterwards the old database is kept for a week.
    */
-  async restore(userId, file) {
+  async restore(userId, file, { issued, today = todayInIndia() } = {}) {
     await checkBackup(file);
     const current = await this.open(userId);
     const lease = await takeLease(current.db, 600);
+    let lost = [];
     try {
+      // Before a spare database is touched: the numbers already used go into the uploaded copy.
+      // The lease keeps them from changing until the account has switched over.
+      ({ lost } = await carryNumbers(current.db, file, { issued, today }));
       await this.alone(userId, async () => {
         await this.discardSpares(userId);
         const old = await this.pool.activeSlot(userId);
@@ -230,6 +242,7 @@ export class RemoteBooks {
     } finally {
       await lease.release().catch(nothing);
     }
+    return { lost };
   }
 
   /** `currentDb` is the database being replaced, or null when it is lost. */

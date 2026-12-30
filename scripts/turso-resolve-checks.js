@@ -11,7 +11,7 @@ import { SqliteDatabase } from '../server/db/sqlite.js';
 import { setVersion } from '../server/migrate.js';
 import { withRequest } from '../server/recovery/numbering.js';
 import { recordPayment } from '../server/services/payments.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from './fixtures/sample-book.js';
 import { BOOK_STEPS, BOOK_VERSION } from '../server/store.js';
 import { todayInIndia } from '../shared/dates.js';
 import { errorCode, sleep } from './turso-feasibility-lib.js';
@@ -111,7 +111,7 @@ export async function runResolveCheck({ database, open: connect, net, dir, settl
     );
     const invoice = open_[0];
     ensure(invoice, 'The sample data has no invoice with a balance.');
-    const input = { invoiceId: invoice.id, amountPaise: 100, paymentDate: today, mode: 'upi', reference: 'resolve' };
+    const input = { invoiceId: invoice.id, amountPaise: 100, paymentDate: today, mode: 'upi', reference: 'resolve', allowDuplicate: true };
     const pay = (target, requestId) => withRequest({ requestId, payload: input }, () => recordPayment(target, input, today));
     const payments = async () => (await db.get("SELECT COUNT(*) AS n FROM payments WHERE reference = 'resolve'")).n;
     const once = async (before) => {

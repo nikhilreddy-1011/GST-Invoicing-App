@@ -9,7 +9,7 @@ import { Accounts } from '../server/accounts.js';
 import { loadConfig } from '../server/config.js';
 import { silentLogger } from '../server/logger.js';
 import { Mailer } from '../server/mailer.js';
-import { loadSampleData } from '../server/services/sample.js';
+import { loadSampleData } from '../scripts/fixtures/sample-book.js';
 import { Store } from '../server/store.js';
 import { line, LOGIN, OWNER, startApp, startReadyApp } from './helpers.js';
 
@@ -395,6 +395,21 @@ it('moves the login and invoices of version 1.0 to an account, once', async () =
   for (const { name } of await old.db.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'guard_%'"))
     await old.db.exec(`DROP TRIGGER ${name}`);
   await old.db.exec('ALTER TABLE business DROP COLUMN quotation_prefix; ALTER TABLE business DROP COLUMN locked_until');
+  await old.db.exec('DROP VIEW invoice_balances');
+  for (const table of ['rate_confirmations', 'refunds', 'debit_note_lines', 'debit_notes', 'invoice_revisions', 'images']) await old.db.exec(`DROP TABLE ${table}`);
+  for (const [table, columns] of Object.entries({
+    customers: ['supply_location'],
+    business: ['debit_note_prefix', 'declaration', 'signature', 'signature_type'],
+    items: ['description', 'supply_class'],
+    invoices: ['revision', 'discount_type', 'discount_value', 'reverse_charge'],
+    invoice_lines: ['supply_class', 'invoice_discount', 'rule_id', 'catalogue_version', 'rate_basis', 'confirm_reason'],
+    payments: ['voided_at', 'void_reason'],
+    credit_notes: ['kind'],
+  })) {
+    for (const column of columns) await old.db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  }
+  // Upgrading replaces this view; it only has to exist.
+  await old.db.exec('CREATE VIEW invoice_balances AS SELECT 1 AS invoice_id');
   // Files of version 1.0 had no version table.
   await old.db.exec('DROP TABLE _schema_version; PRAGMA user_version = 1');
   const count = (await old.db.get('SELECT COUNT(*) AS n FROM invoices')).n;
@@ -425,7 +440,7 @@ describe('Backup and restore', () => {
 
     assert.equal((await app.send('POST', '/api/restore', backup.bytes)).status, 204);
     assert.equal((await app.send('GET', '/api/invoices')).body.count, 1);
-    assert.equal((await app.invoice(app.local, [line()])).body.number, 'INV/26-27/0002');
+    assert.equal((await app.invoice(app.local, [line()])).body.number, 'INV/26-27/0003', '0002 was already given out, so it is not used again');
     assert.ok((await app.send('GET', '/api/status')).body.lastBackupAt);
     assert.equal(backup.bytes.includes('password_hash'), false, 'a backup holds no login');
   });

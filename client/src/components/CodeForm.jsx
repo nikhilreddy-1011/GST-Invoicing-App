@@ -43,10 +43,6 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
   });
   const [isResent, setResent] = useState(false);
   const fields = confirm.error?.fields ?? {};
-  // Only the server decides this: it is set for a test sign in on this computer.
-  const development = request.delivery === 'development';
-  // The public demo: the SMS step only. The email step stays real.
-  const demo = request.delivery === 'demo';
 
   return (
     <form
@@ -58,15 +54,12 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
     >
       <p className="code-sent" role="status">
         {request.delivery === 'email' && <MailCheck aria-hidden="true" />}
-        {(request.delivery === 'sms' || demo) && <Smartphone aria-hidden="true" />}
-        {(request.delivery === 'terminal' || development) && <Terminal aria-hidden="true" />}
+        {request.delivery === 'sms' && <Smartphone aria-hidden="true" />}
+        {request.delivery === 'terminal' && <Terminal aria-hidden="true" />}
         <span>
           {request.delivery === 'sms' && (request.notice ? 'The SMS code goes to ' : 'We sent a 6-digit code by SMS to ')}
           {request.delivery === 'email' && 'We sent a 6-digit verification code to your email address '}
           {request.delivery === 'terminal' && 'Email is not set up, so the code is in the terminal where the app runs. It is for '}
-          {development && !sms && 'No email is sent in development mode. Signing in as '}
-          {development && sms && 'No SMS is sent in test mode. Verifying '}
-          {demo && 'Verifying '}
           <strong>{sms ? request.phone : email}</strong>.
         </span>
       </p>
@@ -87,8 +80,6 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
           confirm.clearErrors(['code']);
         }}
       />
-      {demo && <p className="otp-helper">Use OTP <span className="otp-helper-code">123456</span> to verify phone number. SMS OTP delivery is coming soon. No actual SMS will be sent.</p>}
-      {development && <p className="otp-note">Development Mode: Use OTP 123456 for testing.</p>}
       {fields.code && (
         <p className="field-error otp-error" role="alert">
           {fields.code}
@@ -99,9 +90,7 @@ export function CodeForm({ request, email, sms = false, onConfirm, submitLabel =
       {isResent && !resend.error && (
         <p className="otp-success" role="status">
           <CircleCheck aria-hidden="true" />
-          {development && 'The test code is ready again.'}
-          {demo && 'The code is still 123456.'}
-          {!development && !demo && (sms ? 'The SMS was sent again.' : 'A new code was sent. The old one no longer works.')}
+          {sms ? 'The SMS was sent again.' : 'A new code was sent. The old one no longer works.'}
         </p>
       )}
       <button type="submit" className="button primary wide" disabled={confirm.busy || code.length < 6}>

@@ -1,13 +1,14 @@
-import { openBook } from '../store.js';
+// Made-up records for automated tests and database checks only. The application itself never loads them.
+import { openBook } from '../../server/store.js';
 import { addDays, addMonths } from '../../shared/dates.js';
 import { gstinCheckCharacter } from '../../shared/gst.js';
-import { saveBusiness } from './business.js';
-import { createCustomer } from './customers.js';
-import { createItem } from './items.js';
-import { createInvoice, cancelInvoice, getInvoice } from './invoices.js';
-import { createQuotation, setQuotationStatus } from './quotations.js';
-import { createCreditNote } from './creditNotes.js';
-import { recordPayment } from './payments.js';
+import { saveBusiness } from '../../server/services/business.js';
+import { createCustomer } from '../../server/services/customers.js';
+import { createItem } from '../../server/services/items.js';
+import { createInvoice, cancelInvoice, getInvoice } from '../../server/services/invoices.js';
+import { createQuotation, setQuotationStatus } from '../../server/services/quotations.js';
+import { createCreditNote } from '../../server/services/creditNotes.js';
+import { recordPayment } from '../../server/services/payments.js';
 
 /** Made-up GSTINs: the format and checksum are valid, but the PAN inside is invented. */
 const fakeGstin = (stateCode, pan) => {
@@ -46,6 +47,7 @@ const customer = (name, gstin, stateCode, address, city, pincode, phone) => ({
   pincode,
   phone,
   email: '',
+  supplyLocation: 'india',
 });
 const CUSTOMERS = [
   customer('Deccan Coaching Classes', fakeGstin('27', 'ZZDCC0002A'), '27', '2nd Floor, Karve Road', 'Pune', '411004', '98220 00102'),
@@ -305,7 +307,7 @@ const THIS_MONTH = [
   [15, 6, [[7, 1]]],
 ];
 
-/** Fill an empty database with a sample business, three earlier months and the current one. */
+/** Fill an empty test database with a made-up business, three earlier months and the current one. */
 export async function loadSampleData(db, today) {
   // Turso ends a transaction after a few seconds, too soon for about a thousand statements.
   // So the sample is built on this computer and sent in one go.
@@ -323,9 +325,11 @@ const TABLES = [
   'invoice_lines',
   'quotations',
   'quotation_lines',
+  'images',
   'payments',
   'credit_notes',
   'credit_note_lines',
+  'rate_confirmations',
   'activity',
 ];
 
@@ -357,17 +361,20 @@ async function fillSample(db, today) {
       return results;
     };
     const customers = await inOrder(CUSTOMERS, (entry) => createCustomer(tx, entry));
-    const items = await inOrder(ITEMS, (entry) => createItem(tx, entry));
+    const items = await inOrder(ITEMS, (entry) => createItem(tx, entry, today));
 
     const contents = (buyer, lines) => ({
       customerId: buyer.id,
       placeOfSupply: buyer.stateCode,
       shipTo: '',
+      reverseCharge: 'no',
       notes: '',
       terms: BUSINESS.terms,
       lines: lines.map(([itemIndex, quantity, discount = percent(0)]) => {
         const { id: itemId, name: description, hsnSac, unit, pricePaise, rateBp } = items[itemIndex];
-        return { itemId, description, hsnSac, unit, pricePaise, rateBp, qtyMilli: quantity * 1000, ...discount };
+        const supplyClass = rateBp === 0 ? 'exempt' : '';
+        const confirmReason = 'Sample data only: this rate has not been checked';
+        return { itemId, description, hsnSac, unit, pricePaise, rateBp, supplyClass, confirmReason, qtyMilli: quantity * 1000, ...discount };
       }),
     });
     const issue = async (month, [day, customerIndex, lines]) => {
@@ -380,8 +387,9 @@ async function fillSample(db, today) {
       const paymentDate = [addDays(invoice.invoiceDate, daysLater), today].sort()[0];
       await recordPayment(tx, { invoiceId: invoice.id, amountPaise, paymentDate, mode, reference }, today);
     };
+    let reference = 100200;
     const settle = async (invoice, index) => {
-      if (invoice.customerGstin) await pay(invoice, invoice.balance, 12, 'bank', `NEFT${100200 + index}`);
+      if (invoice.customerGstin) await pay(invoice, invoice.balance, 12, 'bank', `NEFT${(reference += 1)}`);
       else await pay(invoice, invoice.balance, 0, index % 2 ? 'cash' : 'upi');
     };
 

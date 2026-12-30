@@ -31,8 +31,11 @@ import * as reports from './services/reports.js';
 import { listActivity, record } from './services/activity.js';
 import { setLock } from './services/periodLock.js';
 import { csvFile, tableToCsv } from './services/tables.js';
-import { creditNotePdf, invoicePdf, quotationPdf } from './services/pdf.js';
-import { COPY_LABELS, invoiceMessage } from '../shared/documents.js';
+import { creditNotePdf, invoicePdf, quotationPdf, debitNotePdf, receiptPdf } from './services/pdf.js';
+import QRCode from 'qrcode';
+import { COPY_LABELS, invoiceMessage, upiLink } from '../shared/documents.js';
+import * as debitNotes from './services/debitNotes.js';
+import { documentImages } from './services/documentParts.js';
 import { todayInIndia } from '../shared/dates.js';
 
 const CLIENT_DIR = path.join(ROOT, 'client', 'dist');
@@ -52,13 +55,11 @@ export function createApp({
   clock = todayInIndia,
   now = Date.now,
   appUrl = 'http://localhost:3000',
-  localTestCode = false,
   logClientIp = false,
   sms = noSms,
   smsDailyLimit = 100,
   proxySecret = null,
 }) {
-  accounts.trustMockPhones = sms.name === 'mock';
   const app = express();
   const invoiceEmails = new AttemptLimiter(accounts.db, { max: 50, lockMs: DAY_MS, now });
 
@@ -92,7 +93,7 @@ export function createApp({
     await accounts.db.get('SELECT 1');
     res.json({ status: 'ok', version: VERSION });
   });
-  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, localTestCode, sms, smsDailyLimit };
+  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit };
   const access = addPublicRoutes(app, context);
 
   // Everything below needs a signed-in user.
@@ -122,13 +123,26 @@ export function createApp({
     if (requestId && !/^[A-Za-z0-9-]{16,64}$/.test(requestId)) throw invalid('Reload the page and try again.');
     return requestId;
   };
+  // The last numbers the owner issued. Only a restore that cannot work them out asks for them.
+  const issuedNumbers = (req) => {
+    const header = req.get('X-Issued-Numbers');
+    if (!header) return undefined;
+    let answers;
+    try {
+      answers = JSON.parse(header);
+    } catch {
+      throw invalid('Enter the last numbers again.');
+    }
+    return v.parse(v.issuedNumbersSchema, answers);
+  };
+
   // A create request that takes a document number.
   const numbered = async (req, work) => {
     const requestId = keyOf(req);
     return withRequest({ ledger: await accounts.ledger(req.user.id), requestId, payload: req.body }, work);
   };
 
-  app.get('/api/dashboard', async (req, res) => res.json(await getDashboard(req.book.db, clock())));
+  app.get('/api/dashboard', async (req, res) => res.json(await getDashboard(req.book.db, clock(), v.parse(v.dashboardSchema, req.query))));
 
   app.get('/api/business', async (req, res) => {
     const business = await businessService.getBusiness(req.book.db);
@@ -141,19 +155,46 @@ export function createApp({
     await setFirstInvoiceNumber(req.book.db, clock(), v.parse(v.nextNumberSchema, req.body).nextNumber);
     res.status(204).end();
   });
-  app.get('/api/business/logo', async (req, res) => {
-    const logo = await businessService.getLogo(req.book.db);
-    if (!logo) throw notFound('The logo');
-    res.type(logo.type).send(logo.bytes);
-  });
-  app.put('/api/business/logo', express.raw({ type: () => true, limit: MAX_LOGO }), async (req, res) => {
-    if (!Buffer.isBuffer(req.body)) throw invalid('Choose a PNG or JPEG image.');
-    await businessService.saveLogo(req.book.db, req.body);
-    res.status(204).end();
-  });
-  app.delete('/api/business/logo', async (req, res) => {
-    await businessService.removeLogo(req.book.db);
-    res.status(204).end();
+  // The logo and the signature are handled the same way.
+  for (const picture of ['logo', 'signature']) {
+    app.get(`/api/business/${picture}`, async (req, res) => {
+      const image = await businessService.getPicture(req.book.db, picture);
+      if (!image) throw notFound(`The ${picture}`);
+      res.type(image.type).send(image.bytes);
+    });
+    app.put(`/api/business/${picture}`, express.raw({ type: () => true, limit: MAX_LOGO }), async (req, res) => {
+      if (!Buffer.isBuffer(req.body)) throw invalid('Choose a PNG or JPEG image.');
+      await businessService.savePicture(req.book.db, picture, req.body);
+      res.status(204).end();
+    });
+    app.delete(`/api/business/${picture}`, async (req, res) => {
+      await businessService.removePicture(req.book.db, picture);
+      res.status(204).end();
+    });
+  }
+
+  // The pictures and the payment code as they belong on one document, for the screen and for printing.
+  const documentReaders = {
+    invoices: (req) => invoices.getInvoice(req.book.db, req.id, clock()),
+    quotations: (req) => quotations.getQuotation(req.book.db, req.id, clock()),
+    'credit-notes': (req) => creditNotes.getCreditNote(req.book.db, req.id, clock()),
+    'debit-notes': (req) => debitNotes.getDebitNote(req.book.db, req.id, clock()),
+  };
+  const imagesOf = (req, document) => documentImages(req.book.db, document.supplier);
+  for (const [name, read] of Object.entries(documentReaders)) {
+    for (const picture of ['logo', 'signature']) {
+      app.get(`/api/${name}/:id/${picture}`, async (req, res) => {
+        const image = (await imagesOf(req, await read(req)))[picture];
+        if (!image) throw notFound(`The ${picture}`);
+        res.type(image.type).send(image.bytes);
+      });
+    }
+  }
+  app.get('/api/invoices/:id/upi-qr', async (req, res) => {
+    const invoice = await documentReaders.invoices(req);
+    const link = invoice.balance > 0 && invoice.state !== 'cancelled' ? upiLink(invoice) : null;
+    if (!link) throw notFound('A payment code');
+    res.type('png').send(await QRCode.toBuffer(link, { margin: 0, width: 220 }));
   });
 
   app.get('/api/customers', async (req, res) => res.json(await customers.listCustomers(req.book.db, v.parse(v.listFilterSchema, req.query))));
@@ -163,15 +204,23 @@ export function createApp({
   app.put('/api/customers/:id', async (req, res) => {
     res.json(await customers.updateCustomer(req.book.db, req.id, v.parse(v.customerSchema, req.body)));
   });
+  app.delete('/api/customers/:id', async (req, res) => {
+    await customers.deleteCustomer(req.book.db, req.id);
+    res.status(204).end();
+  });
   app.post('/api/customers/:id/archive', async (req, res) => res.json(await customers.setCustomerArchived(req.book.db, req.id, true)));
   app.post('/api/customers/:id/restore', async (req, res) => res.json(await customers.setCustomerArchived(req.book.db, req.id, false)));
 
   app.get('/api/items', async (req, res) => res.json(await items.listItems(req.book.db, v.parse(v.listFilterSchema, req.query))));
   app.post('/api/items', async (req, res) => {
-    res.status(201).json(await items.createItem(req.book.db, v.parse(v.itemSchema, req.body)));
+    res.status(201).json(await items.createItem(req.book.db, v.parse(v.itemSchema, req.body), clock()));
   });
   app.put('/api/items/:id', async (req, res) => {
-    res.json(await items.updateItem(req.book.db, req.id, v.parse(v.itemSchema, req.body)));
+    res.json(await items.updateItem(req.book.db, req.id, v.parse(v.itemSchema, req.body), clock()));
+  });
+  app.delete('/api/items/:id', async (req, res) => {
+    await items.deleteItem(req.book.db, req.id);
+    res.status(204).end();
   });
   app.post('/api/items/:id/archive', async (req, res) => res.json(await items.setItemArchived(req.book.db, req.id, true)));
   app.post('/api/items/:id/restore', async (req, res) => res.json(await items.setItemArchived(req.book.db, req.id, false)));
@@ -186,6 +235,11 @@ export function createApp({
     res.status(201).json(invoice);
   });
   app.get('/api/invoices/:id', async (req, res) => res.json(await invoices.getInvoice(req.book.db, req.id, clock())));
+  app.put('/api/invoices/:id', async (req, res) => {
+    const invoice = await invoices.updateInvoice(req.book.db, req.id, v.parse(v.invoiceUpdateSchema, req.body), clock());
+    logger.info('Invoice edited', { number: invoice.number });
+    res.json(invoice);
+  });
   app.post('/api/invoices/:id/cancel', async (req, res) => {
     const invoice = await invoices.cancelInvoice(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason, clock());
     logger.info('Invoice cancelled', { number: invoice.number });
@@ -194,7 +248,7 @@ export function createApp({
   app.get('/api/invoices/:id/pdf', async (req, res) => {
     const invoice = await invoices.getInvoice(req.book.db, req.id, clock());
     const copy = COPY_LABELS[req.query.copy] ?? COPY_LABELS.original;
-    sendPdf(res, invoice.number, await invoicePdf(invoice, await businessService.getLogo(req.book.db), copy));
+    sendPdf(res, invoice.number, await invoicePdf(invoice, await imagesOf(req, invoice), copy));
   });
 
   app.post('/api/invoices/:id/email', async (req, res) => {
@@ -203,7 +257,7 @@ export function createApp({
     if (invoice.state === 'cancelled') throw conflict('A cancelled invoice cannot be sent.');
     if (!mailer.sends) throw new AppError(503, 'Email is not set up on this server. Download the PDF and send it yourself.');
     await invoiceEmails.reserve(`invoice-mail:${req.user.id}`, 'You have sent the most emails allowed in one day.');
-    const pdf = await invoicePdf(invoice, await businessService.getLogo(req.book.db), COPY_LABELS.original);
+    const pdf = await invoicePdf(invoice, await imagesOf(req, invoice), COPY_LABELS.original);
     await mailer.send({
       to,
       // Replies go to the business, not to the address of the server.
@@ -232,7 +286,7 @@ export function createApp({
   });
   app.get('/api/quotations/:id/pdf', async (req, res) => {
     const quotation = await quotations.getQuotation(req.book.db, req.id, clock());
-    sendPdf(res, quotation.number, await quotationPdf(quotation, await businessService.getLogo(req.book.db)));
+    sendPdf(res, quotation.number, await quotationPdf(quotation, await imagesOf(req, quotation)));
   });
 
   app.get('/api/credit-notes', async (req, res) => {
@@ -250,9 +304,44 @@ export function createApp({
   });
   app.get('/api/credit-notes/:id/pdf', async (req, res) => {
     const note = await creditNotes.getCreditNote(req.book.db, req.id, clock());
-    sendPdf(res, note.number, await creditNotePdf(note, await businessService.getLogo(req.book.db)));
+    sendPdf(res, note.number, await creditNotePdf(note, await imagesOf(req, note)));
   });
 
+  app.get('/api/debit-notes', async (req, res) => {
+    res.json(await debitNotes.listDebitNotes(req.book.db, v.parse(v.documentFilterSchema, req.query)));
+  });
+  app.post('/api/debit-notes', async (req, res) => {
+    const input = v.parse(v.debitNoteSchema, req.body);
+    const note = await numbered(req, () => debitNotes.createDebitNote(req.book.db, input, clock()));
+    logger.info('Debit note created', { number: note.number });
+    res.status(201).json(note);
+  });
+  app.get('/api/debit-notes/:id', async (req, res) => res.json(await debitNotes.getDebitNote(req.book.db, req.id, clock())));
+  app.post('/api/debit-notes/:id/cancel', async (req, res) => {
+    res.json(await debitNotes.cancelDebitNote(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason, clock()));
+  });
+  app.get('/api/debit-notes/:id/pdf', async (req, res) => {
+    const note = await debitNotes.getDebitNote(req.book.db, req.id, clock());
+    sendPdf(res, note.number, await debitNotePdf(note, await imagesOf(req, note)));
+  });
+
+  app.get('/api/refunds', async (req, res) => {
+    res.json(await payments.listRefunds(req.book.db, v.parse(v.documentFilterSchema, req.query)));
+  });
+  app.post('/api/refunds', async (req, res) => {
+    const input = v.parse(v.refundSchema, req.body);
+    const save = () => payments.recordRefund(req.book.db, input, clock());
+    res.status(201).json(await withRequest({ requestId: keyOf(req), payload: req.body }, save));
+  });
+  app.post('/api/refunds/:id/void', async (req, res) => {
+    await payments.voidRefund(req.book.db, req.id, v.parse(v.cancelSchema, req.body).reason);
+    res.status(204).end();
+  });
+
+  app.get('/api/payments/:id/receipt', async (req, res) => {
+    const receipt = await payments.getReceipt(req.book.db, req.id, clock());
+    sendPdf(res, receipt.number, await receiptPdf(receipt, await imagesOf(req, receipt.invoice)));
+  });
   app.get('/api/payments', async (req, res) => {
     res.json(await payments.listPayments(req.book.db, v.parse(v.documentFilterSchema, req.query)));
   });
@@ -328,6 +417,7 @@ export function createApp({
         invoices: await count('invoices'),
         quotations: await count('quotations'),
         creditNotes: await count('credit_notes'),
+        debitNotes: await count('debit_notes'),
         payments: await count('payments'),
         customers: await count('customers'),
         items: await count('items'),
@@ -348,7 +438,7 @@ export function createApp({
     try {
       // Straight to disk: a large file must not fill the memory.
       await pipeline(req, limitBytes(MAX_BACKUP_BYTES), createWriteStream(upload, { mode: 0o600 }));
-      await req.book.restore(upload);
+      await req.book.restore(upload, { issued: issuedNumbers(req), today: clock() });
       // A cloud restore switches to another database, so the book is opened again.
       req.book = await accounts.book(req.user.id);
       await record(req.book.db, 'Backup restored', 'All data');
@@ -451,7 +541,8 @@ function handleErrors(logger, accounts) {
     }
     if (error instanceof AppError) {
       if (error.retryAfterSeconds) res.set('Retry-After', String(error.retryAfterSeconds));
-      res.status(error.status).json({ message: error.message, fields: error.fields, retryAfterSeconds: error.retryAfterSeconds });
+      const { message, fields, retryAfterSeconds, numbering } = error;
+      res.status(error.status).json({ message, fields, retryAfterSeconds, numbering });
       return;
     }
     if (error.type === 'entity.too.large') {

@@ -1,3 +1,4 @@
+import { gstinCheckCharacter } from '../shared/gst.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AttemptLimiter } from '../server/accounts.js';
@@ -12,7 +13,8 @@ import { setLock } from '../server/services/periodLock.js';
 import { createQuotation, getQuotation, setQuotationStatus, updateQuotation } from '../server/services/quotations.js';
 import { BUSINESS, line, LOGIN, OWNER, startApp, temporaryStore, TODAY } from './helpers.js';
 
-const CUSTOMER = { name: 'Local Ltd', gstin: '', stateCode: '27', address: 'Pune', city: '', pincode: '', phone: '', email: '' };
+const gstin = (start) => start + gstinCheckCharacter(start);
+const CUSTOMER = { name: 'Local Ltd', gstin: '', stateCode: '27', address: 'Pune', city: '', pincode: '', phone: '', email: '', supplyLocation: 'india' };
 
 /** A book with a business and one customer, used without the web server. */
 async function book() {
@@ -20,7 +22,7 @@ async function book() {
   const { db } = store;
   await saveBusiness(db, BUSINESS);
   const customer = await createCustomer(db, CUSTOMER);
-  const contents = { customerId: customer.id, placeOfSupply: '27', shipTo: '', notes: '', terms: '', lines: [line({ qtyMilli: 2000 })] };
+  const contents = { customerId: customer.id, placeOfSupply: '27', reverseCharge: 'no', shipTo: '', notes: '', terms: '', lines: [line({ qtyMilli: 2000 })] };
   const invoice = (values = {}) => createInvoice(db, { ...contents, invoiceDate: TODAY, dueDate: TODAY, ...values }, TODAY);
   const pay = (id, amountPaise) => recordPayment(db, { invoiceId: id, amountPaise, paymentDate: TODAY, mode: 'cash', reference: '' }, TODAY);
   const credit = (saved, qtyMilli) =>
@@ -130,7 +132,8 @@ describe('requests that arrive at the same moment', () => {
 
   it('does not allow two customers with one GSTIN, or archiving one that just got a bill', async () => {
     const { db, cleanUp, customer, invoice } = await book();
-    const other = { ...CUSTOMER, name: 'Twin', gstin: '27AAPFU0939F1ZV' };
+    // Not the business's own GSTIN, which a customer may not have.
+    const other = { ...CUSTOMER, name: 'Twin', gstin: gstin('27ZZTWN0001A1Z') };
     assert.equal(succeeded(await results(createCustomer(db, other), createCustomer(db, other))), 1);
     const outcome = await results(invoice(), setCustomerArchived(db, customer.id, true));
     assert.equal(succeeded(outcome), 1, String(outcome));
@@ -162,7 +165,7 @@ describe('sign-in steps that arrive at the same moment', () => {
     const { id } = await codes.create({ purpose: 'login', email: OWNER.email, userId: 1 });
     app.clock.now = () => Date.now() + 61_000;
     let counted = 0;
-    const resend = () => codes.resend(id, { beforeSending: async () => (counted += 1), isDevelopment: false });
+    const resend = () => codes.resend(id, { beforeSending: async () => (counted += 1) });
     const outcome = await results(resend(), resend());
     assert.equal(succeeded(outcome), 1, String(outcome));
     assert.deepEqual([counted, sent.length], [1, 1]);
@@ -176,8 +179,8 @@ describe('sign-in steps that arrive at the same moment', () => {
     const refuse = async () => {
       throw new Error('limit');
     };
-    await assert.rejects(codes.resend(id, { beforeSending: refuse, isDevelopment: false }), /limit/);
-    await codes.resend(id, { beforeSending: async () => {}, isDevelopment: false });
+    await assert.rejects(codes.resend(id, { beforeSending: refuse }), /limit/);
+    await codes.resend(id, { beforeSending: async () => {} });
     assert.notEqual(code, undefined);
     await app.stop();
   });

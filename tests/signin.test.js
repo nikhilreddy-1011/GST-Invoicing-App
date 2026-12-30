@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { loadConfig } from '../server/config.js';
-import { isLocalRequest } from '../server/localRequest.js';
 import { silentLogger } from '../server/logger.js';
 import { Mailer } from '../server/mailer.js';
 import { LOGIN, OWNER, startApp } from './helpers.js';
@@ -118,64 +117,6 @@ describe('Sign in with an emailed code', () => {
     assert.equal(second.headers.get('set-cookie'), null);
     assert.equal((await verify(second.body.challenge, app.lastCode())).status, 200);
     assert.equal((await app.send('GET', '/api/session')).body.emailVerified, true);
-  });
-});
-
-describe('The test code for this computer only', () => {
-  let app;
-  before(async () => {
-    app = await startApp({ localTestCode: true });
-    await app.signUp(OWNER);
-    await app.send('POST', '/api/logout');
-    app.signOutLocally();
-  });
-  after(() => app.stop());
-
-  it('signs in with 123456 and sends no email', async () => {
-    const sent = app.mails.length;
-    const first = await app.send('POST', '/api/login', LOGIN);
-    assert.equal(first.body.delivery, 'development');
-    assert.equal(app.mails.length, sent);
-    const { challenge } = first.body;
-    assert.equal((await app.send('POST', '/api/login/verify', { challenge, code: '654321' })).status, 400);
-    assert.equal((await app.send('POST', '/api/login/verify', { challenge, code: '123456' })).status, 200);
-  });
-
-  it('still emails a real code to create an account', async () => {
-    await app.send('POST', '/api/sign-up', {
-      fullName: 'Second',
-      email: 'second@example.com',
-      phone: '+919800000002',
-      password: 'another long one',
-      confirmPassword: 'another long one',
-    });
-    assert.equal(app.mails.at(-1).to, 'second@example.com');
-  });
-
-  it('is not used through a proxy, from another site or for another host name', async () => {
-    for (const headers of [{ 'X-Forwarded-For': '203.0.113.9' }, { 'X-Forwarded-Host': 'gst.example.com' }]) {
-      const first = await app.send('POST', '/api/login', LOGIN, headers);
-      assert.equal(first.body.delivery, 'email', JSON.stringify(headers));
-    }
-    const local = { socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3000' } };
-    assert.equal(isLocalRequest(local), true);
-    assert.equal(isLocalRequest({ ...local, socket: { remoteAddress: '203.0.113.9' } }), false);
-    assert.equal(isLocalRequest({ ...local, headers: { host: 'gst.example.com' } }), false);
-    assert.equal(isLocalRequest({ ...local, headers: { host: 'localhost.example.com' } }), false);
-    assert.equal(isLocalRequest({ ...local, headers: { host: 'localhost:3000', origin: 'https://gst.example.com' } }), false);
-  });
-
-  it('stops working for a request that began here but is finished from elsewhere', async () => {
-    const { body } = await app.send('POST', '/api/login', LOGIN);
-    const elsewhere = await app.send('POST', '/api/login/verify', { challenge: body.challenge, code: '123456' }, { 'X-Forwarded-For': '203.0.113.9' });
-    assert.equal(elsewhere.status, 400);
-  });
-
-  it('is never switched on by NODE_ENV=development alone', () => {
-    assert.equal(loadConfig({ NODE_ENV: 'development', LOCAL_TEST_MODE: 'true' }).localTestCode, true);
-    for (const env of [{}, { NODE_ENV: 'development' }, { NODE_ENV: 'production' }, { LOCAL_TEST_MODE: 'false', NODE_ENV: 'development' }]) {
-      assert.equal(loadConfig(env).localTestCode, false, JSON.stringify(env));
-    }
   });
 });
 

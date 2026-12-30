@@ -7,28 +7,16 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 export const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
-const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 /** Set by hosting services. None of them is a developer's own computer. */
 const HOSTING_VARIABLES = [
   'VERCEL', 'VERCEL_ENV', 'RENDER', 'RENDER_SERVICE_ID', 'RAILWAY_ENVIRONMENT', 'RAILWAY_PROJECT_ID', 'RAILWAY_SERVICE_ID',
   'FLY_APP_NAME', 'DYNO', 'K_SERVICE', 'WEBSITE_SITE_NAME', 'AWS_LAMBDA_FUNCTION_NAME', 'AWS_EXECUTION_ENV',
   'KUBERNETES_SERVICE_HOST', 'NETLIFY', 'CODESPACES', 'GITPOD_WORKSPACE_ID', 'REPL_ID',
 ];
-const TURSO_VARIABLES = ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'TURSO_JOURNAL_URL', 'TURSO_JOURNAL_TOKEN'];
-
-/** The demo ignores DATA_DIR. Its folder may not be inside, or around, one that holds other data. */
-function demoDataDir(env) {
-  const demo = path.resolve(ROOT, env.DEMO_DATA_DIR || 'data-demo');
-  const others = ['data', 'data-dev', env.DATA_DIR].filter(Boolean).map((dir) => path.resolve(ROOT, dir));
-  const inside = (child, parent) => {
-    const way = path.relative(parent, child);
-    return way !== '..' && !way.startsWith(`..${path.sep}`) && !path.isAbsolute(way);
-  };
-  if (others.some((other) => inside(demo, other) || inside(other, demo))) {
-    throw new Error('DEMO_DATA_DIR must be a folder of its own, apart from DATA_DIR, data and data-dev.');
-  }
-  return demo;
-}
+/** Cloud development environments: not a place that serves real businesses. */
+const DEVELOPMENT_HOSTS = ['CODESPACES', 'GITPOD_WORKSPACE_ID', 'REPL_ID'];
+/** The name of the variable that shows a hosting service, or undefined. */
+export const hostingPlatform = (env) => HOSTING_VARIABLES.find((name) => env[name] && !DEVELOPMENT_HOSTS.includes(name));
 
 /** Where people open the app, without a slash at the end. */
 function appUrl(env, port, hosted) {
@@ -50,19 +38,31 @@ export function loadConfig(env = process.env) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`PORT must be a number from 0 to 65535, not "${env.PORT}".`);
   }
-  // The public demo: mock SMS for anyone, with data of its own that may be lost at any time. It can be
-  // switched on over a real setup, so the database, recovery, admin and SMS settings are then not read.
-  const demoMode = env.DEMO_MODE === 'true';
-  const admin = demoMode ? 0 : [env.ADMIN_USERNAME, env.ADMIN_EMAIL, env.ADMIN_PASSWORD].filter(Boolean).length;
+  // Settings of earlier versions that accepted a fixed code. Refused loudly rather than ignored,
+  // so that nobody believes they are still in force.
+  const removed = [
+    env.DEMO_MODE === 'true' && 'DEMO_MODE',
+    env.LOCAL_TEST_MODE === 'true' && 'LOCAL_TEST_MODE',
+    env.SMS_PROVIDER === 'mock' && 'SMS_PROVIDER=mock',
+  ].filter(Boolean);
+  if (removed.length) {
+    throw new Error(`Remove ${removed.join(' and ')}. Every email and SMS code is now sent and checked for real. For SMS set SMS_PROVIDER=fast2sms.`);
+  }
+  const admin = [env.ADMIN_USERNAME, env.ADMIN_EMAIL, env.ADMIN_PASSWORD].filter(Boolean).length;
   if (admin !== 0 && admin !== 3) {
     throw new Error('Set ADMIN_USERNAME, ADMIN_EMAIL and ADMIN_PASSWORD together, or none of them.');
   }
   if (env.SMTP_HOST && !env.RESEND_API_KEY && !env.MAIL_FROM) throw new Error('Set MAIL_FROM to the address that emails come from.');
   const hosted = env.TRUST_PROXY === 'true' || Boolean(env.VERCEL || env.RENDER);
   const production = env.NODE_ENV === 'production';
-  const driver = (!demoMode && env.DB_DRIVER) || 'sqlite';
+  const driver = env.DB_DRIVER || 'sqlite';
   if (!['sqlite', 'turso'].includes(driver)) throw new Error('DB_DRIVER must be sqlite or turso.');
   const cloud = driver === 'turso';
+  const server = hosted || production || Boolean(hostingPlatform(env));
+  // Turso was set up but not switched on: local files must not be used instead without being asked for.
+  if (server && !env.DB_DRIVER && env.TURSO_DATABASE_URL) {
+    throw new Error('TURSO_DATABASE_URL is set but DB_DRIVER is not. Set DB_DRIVER=turso (or DB_DRIVER=sqlite to really use local files).');
+  }
   if (cloud && !(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN && env.TURSO_TOKEN_KEY)) {
     throw new Error('With DB_DRIVER=turso set TURSO_DATABASE_URL, TURSO_AUTH_TOKEN and TURSO_TOKEN_KEY.');
   }
@@ -73,43 +73,23 @@ export function loadConfig(env = process.env) {
   // below gives the same answer when it is tested on Windows.
   const renderDir = env.DATA_DIR?.startsWith('/') ? path.posix.resolve(env.DATA_DIR) : '';
   // Render forgets every file outside its disk at each deploy, so refuse to put the books there.
-  if (env.RENDER && !cloud && !demoMode && !renderDir.startsWith('/var/data/')) {
+  if (env.RENDER && !cloud && !renderDir.startsWith('/var/data/')) {
     throw new Error('On Render, attach a disk at /var/data and set DATA_DIR=/var/data/gst-invoicing.');
   }
-  const dataDir = demoMode ? demoDataDir(env) : env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
+  const dataDir = env.RENDER && !cloud ? renderDir : path.resolve(ROOT, env.DATA_DIR || 'data');
   const proxyHops = Number(env.PROXY_HOPS || 1);
   if (!Number.isInteger(proxyHops) || proxyHops < 1 || proxyHops > 5) throw new Error('PROXY_HOPS must be a number from 1 to 5.');
   const smsDailyLimit = Number(env.SMS_DAILY_LIMIT || 100);
   if (!Number.isInteger(smsDailyLimit) || smsDailyLimit < 1) throw new Error('SMS_DAILY_LIMIT must be a whole number of at least 1.');
   const smtpPort = Number(env.SMTP_PORT || 587);
-  const smsProvider = demoMode ? 'mock' : env.SMS_PROVIDER || null;
-  if (![null, 'mock', 'fast2sms'].includes(smsProvider)) throw new Error('SMS_PROVIDER must be fast2sms or mock.');
+  const smsProvider = env.SMS_PROVIDER || null;
+  if (![null, 'fast2sms'].includes(smsProvider)) throw new Error('SMS_PROVIDER must be fast2sms.');
   const address = appUrl(env, port, hosted);
-  // Test codes must never prove anything about a real account. They have to be asked for, and the
-  // app refuses to start if anything suggests that this is not a developer's own computer.
-  const localTest = env.LOCAL_TEST_MODE === 'true';
-  if (localTest) {
-    const found = [
-      env.NODE_ENV !== 'development' && 'NODE_ENV is not development',
-      hosted && 'TRUST_PROXY, VERCEL or RENDER is set',
-      HOSTING_VARIABLES.find((name) => env[name]) && `${HOSTING_VARIABLES.find((name) => env[name])} is set`,
-      cloud && 'DB_DRIVER is turso',
-      TURSO_VARIABLES.find((name) => env[name]) && `${TURSO_VARIABLES.find((name) => env[name])} is set`,
-      !LOCAL_HOSTS.includes(new URL(address).hostname) && 'APP_URL is not on this computer',
-      env.PROXY_SECRET && 'PROXY_SECRET is set',
-    ].filter(Boolean);
-    if (found.length) throw new Error(`LOCAL_TEST_MODE works only on your own computer with local data: ${found.join(', ')}. Remove LOCAL_TEST_MODE.`);
-  }
-  if (demoMode && localTest) throw new Error('DEMO_MODE cannot start: LOCAL_TEST_MODE is true.');
-  if (smsProvider === 'mock' && !localTest && !demoMode) {
-    throw new Error('SMS_PROVIDER=mock also needs LOCAL_TEST_MODE=true and NODE_ENV=development, on your own computer only. Use SMS_PROVIDER=fast2sms.');
-  }
   const proxySecret = env.PROXY_SECRET || null;
   if (proxySecret && proxySecret.length < 32) throw new Error('PROXY_SECRET must be at least 32 random characters.');
   return {
     port,
     dataDir,
-    demoMode,
     // null keeps the books in local files.
     turso: cloud
       ? {
@@ -120,25 +100,21 @@ export function loadConfig(env = process.env) {
         }
       : null,
     // Signs the safety journal and encrypts backups. Without it local books work as before.
-    recovery: !demoMode && env.RECOVERY_KEY ? { key: readRecoveryKey(env.RECOVERY_KEY), email: env.RECOVERY_EMAIL || null } : null,
+    recovery: env.RECOVERY_KEY ? { key: readRecoveryKey(env.RECOVERY_KEY), email: env.RECOVERY_EMAIL || null } : null,
     // How many proxies stand in front of the app, or false for none.
     trustProxy: env.TRUST_PROXY === 'true' && proxyHops,
     logClientIp: env.LOG_CLIENT_IP === 'true',
     admin: admin ? { username: env.ADMIN_USERNAME, email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD } : null,
-    loadSampleData: env.LOAD_SAMPLE_DATA === 'true',
     allowSignUp: env.ALLOW_SIGN_UP !== 'false',
     smsDailyLimit,
     // The address in password links. It is never taken from a request, which anyone can forge.
     appUrl: address,
-    // The fixed test code. isLocalRequest() must also agree for every request.
-    localTestCode: localTest,
     proxySecret,
     // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
     sms: {
       provider: smsProvider,
-      apiKey: (!demoMode && env.FAST2SMS_API_KEY) || null,
-      otpId: (!demoMode && env.FAST2SMS_OTP_ID) || null,
-      demo: demoMode,
+      apiKey: env.FAST2SMS_API_KEY || null,
+      otpId: env.FAST2SMS_OTP_ID || null,
     },
     mail: {
       resendApiKey: env.RESEND_API_KEY || null,

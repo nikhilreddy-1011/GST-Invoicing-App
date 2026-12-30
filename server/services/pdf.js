@@ -202,12 +202,14 @@ function totalRows(document, stateTax) {
   rows.push(['Taxable value', formatAmount(document.taxable)]);
   if (document.isInterState) rows.push(['IGST', formatAmount(document.igst)]);
   else rows.push(['CGST', formatAmount(document.cgst)], [stateTax, formatAmount(document.sgst)]);
+  rows.push(['Total tax', formatAmount(document.cgst + document.sgst + document.igst)]);
   if (document.roundOff) rows.push(['Round off', formatAmount(document.roundOff)]);
   return rows;
 }
 
-function drawSignature(sheet, supplier, y) {
+function drawSignature(sheet, supplier, y, signature) {
   sheet.text(`For ${supplier.name}`, PAGE.right - 200, y, 200, { align: 'right' });
+  if (signature) sheet.doc.image(signature.bytes, PAGE.right - 140, y + 13, { fit: [140, 33], align: 'right', valign: 'center' });
   sheet.text('Authorised signatory', PAGE.right - 200, y + 48, 200, { align: 'right', color: MUTED });
 }
 
@@ -222,16 +224,25 @@ function drawLines(sheet, document, stateTax) {
       { label: 'Price ₹', width: 54, align: 'right', value: (row) => formatAmount(row.pricePaise) },
       ...(hasDiscount ? [{ label: 'Discount ₹', width: 52, align: 'right', value: (row) => formatAmount(row.discount) }] : []),
       { label: 'Taxable ₹', width: 60, align: 'right', value: (row) => formatAmount(row.taxable) },
-      { label: 'GST', width: 32, align: 'right', value: (row) => formatRate(row.rateBp) },
+      { label: 'GST', width: 32, align: 'right', value: (row) => `${formatRate(row.rateBp)}${row.rateBasis === 'confirmed' ? '*' : ''}` },
       ...taxColumns(document.isInterState, stateTax),
       { label: 'Total ₹', width: 64, align: 'right', value: (row) => formatAmount(row.total) },
     ],
     document.lines,
   );
+  if (document.lines.some((line) => line.rateBasis === 'confirmed')) {
+    drawFootnote(sheet, '* Rate entered and confirmed by the user. It has not been verified against official GST notifications.');
+  }
+}
+
+function drawFootnote(sheet, value) {
+  sheet.ensure(sheet.height(value, WIDTH, { size: 8 }) + 6);
+  sheet.y += sheet.text(value, PAGE.left, sheet.y + 2, WIDTH, { size: 8, color: MUTED }) + 4;
 }
 
 function drawRemarks(sheet, document) {
   for (const [label, value] of [
+    ['Declaration', document.supplier.declaration],
     ['Notes', document.notes],
     ['Terms', document.terms],
   ]) {
@@ -242,7 +253,7 @@ function drawRemarks(sheet, document) {
   }
 }
 
-export async function invoicePdf(invoice, logo, copyLabel) {
+export async function invoicePdf(invoice, { logo, signature }, copyLabel) {
   const { supplier, customer } = invoice;
   const stateTax = stateTaxName(invoice.placeOfSupply);
   const title = documentTitle(invoice);
@@ -278,7 +289,7 @@ export async function invoicePdf(invoice, logo, copyLabel) {
     sheet.doc.image(qr, PAGE.left + 215, top, { width: 66 });
     sheet.text(`Scan to pay ${formatRupees(invoice.balance)}`, PAGE.left + 200, top + 69, 96, { size: 7.5, color: MUTED, align: 'center' });
   }
-  drawSignature(sheet, supplier, top);
+  drawSignature(sheet, supplier, top, signature);
   sheet.y = Math.max(y, top + 84) + 8;
 
   drawRemarks(sheet, invoice);
@@ -286,23 +297,25 @@ export async function invoicePdf(invoice, logo, copyLabel) {
   return sheet.finish(`${supplier.name}, ${title.toLowerCase()} ${invoice.number}`);
 }
 
-export async function creditNotePdf(note, logo) {
+/** A credit note or a debit note: both refer to an invoice and change what it came to. */
+async function noteDocument(note, { logo, signature }, kind) {
   const { supplier, customer } = note;
   const stateTax = stateTaxName(note.placeOfSupply);
-  const sheet = new Sheet(`Credit note ${note.number}`);
-  drawSupplier(sheet, supplier, logo, 'Credit note', 'Original for recipient');
+  const sheet = new Sheet(`${kind} note ${note.number}`);
+  drawSupplier(sheet, supplier, logo, `${kind} note`, 'Original for recipient');
   drawParties(sheet, customer, '', [
-    ['Credit note number', note.number],
+    [`${kind} note number`, note.number],
     ['Date', formatDate(note.noteDate)],
     ['Against invoice', `${note.invoiceNumber}, ${formatDate(note.invoiceDate)}`],
     ['Place of supply', stateLabel(note.placeOfSupply)],
     ['Reason', note.reason],
   ]);
+  const quantity = (row) => (row.qtyMilli ? `${formatQuantity(row.qtyMilli)}${row.unit === 'NA' ? '' : ` ${row.unit}`}` : 'Price change');
   sheet.table(
     [
       { label: 'Item', width: 180, align: 'left', value: (row) => row.description },
       { label: 'HSN/SAC', width: 50, align: 'left', value: (row) => row.hsnSac },
-      { label: 'Quantity', width: 55, align: 'right', value: (row) => `${formatQuantity(row.qtyMilli)}${row.unit === 'NA' ? '' : ` ${row.unit}`}` },
+      { label: 'Quantity', width: 55, align: 'right', value: quantity },
       { label: 'Taxable ₹', width: 65, align: 'right', value: (row) => formatAmount(row.taxable) },
       { label: 'GST', width: 34, align: 'right', value: (row) => formatRate(row.rateBp) },
       ...taxColumns(note.isInterState, stateTax),
@@ -310,14 +323,48 @@ export async function creditNotePdf(note, logo) {
     ],
     note.lines,
   );
-  drawTotals(sheet, totalRows(note, stateTax), 'Credit total', note.total);
+  if (note.originalTreatmentConfirmed) {
+    drawFootnote(sheet, 'Tax follows the treatment on the original invoice, as confirmed by the user. This app does not verify or support that treatment.');
+  }
+  drawTotals(sheet, totalRows(note, stateTax), `${kind} total`, note.total);
   sheet.ensure(80);
-  drawSignature(sheet, supplier, sheet.y + 14);
+  drawSignature(sheet, supplier, sheet.y + 14, signature);
   if (note.status === 'cancelled') stampCancelled(sheet);
-  return sheet.finish(`${supplier.name}, credit note ${note.number}`);
+  return sheet.finish(`${supplier.name}, ${kind.toLowerCase()} note ${note.number}`);
 }
 
-export async function quotationPdf(quotation, logo) {
+export const creditNotePdf = (note, images) => noteDocument(note, images, 'Credit');
+export const debitNotePdf = (note, images) => noteDocument(note, images, 'Debit');
+
+/** Proof for the customer that money was received. It is not a tax invoice. */
+export async function receiptPdf(receipt, { logo, signature }) {
+  const { invoice } = receipt;
+  const { supplier, customer } = invoice;
+  const sheet = new Sheet(`Payment receipt ${receipt.number}`);
+  drawSupplier(sheet, supplier, logo, 'Payment receipt', 'This is not a tax invoice');
+  const modes = { upi: 'UPI', bank: 'Bank transfer', cash: 'Cash', cheque: 'Cheque', card: 'Card' };
+  drawParties(sheet, customer, '', [
+    ['Receipt number', receipt.number],
+    ['Date received', formatDate(receipt.paymentDate)],
+    ['Against invoice', `${invoice.number}, ${formatDate(invoice.invoiceDate)}`],
+    ['Paid by', modes[receipt.mode]],
+    ['Reference', receipt.reference || 'None'],
+  ]);
+  drawTotals(
+    sheet,
+    [
+      ['Invoice total', formatAmount(invoice.total)],
+      ['Balance on the invoice today', formatAmount(invoice.balance)],
+    ],
+    'Amount received',
+    receipt.amount,
+  );
+  sheet.ensure(80);
+  drawSignature(sheet, supplier, sheet.y + 14, signature);
+  return sheet.finish(`${supplier.name}, receipt ${receipt.number}`);
+}
+
+export async function quotationPdf(quotation, { logo, signature }) {
   const { supplier, customer } = quotation;
   const stateTax = stateTaxName(quotation.placeOfSupply);
   const sheet = new Sheet(`Quotation ${quotation.number}`);
@@ -331,7 +378,7 @@ export async function quotationPdf(quotation, logo) {
   drawLines(sheet, quotation, stateTax);
   drawTotals(sheet, totalRows(quotation, stateTax), 'Quotation total', quotation.total);
   sheet.ensure(80);
-  drawSignature(sheet, supplier, sheet.y + 14);
+  drawSignature(sheet, supplier, sheet.y + 14, signature);
   sheet.y += 84;
   drawRemarks(sheet, quotation);
   return sheet.finish(`${supplier.name}, quotation ${quotation.number}`);

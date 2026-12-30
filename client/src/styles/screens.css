@@ -140,3 +140,24 @@
   .report .table-scroll { overflow: visible; border: 0; box-shadow: none; }
   .report .ledger { font-size: 8.5pt; }
 }
+
+/* Debit notes, refunds and document options */
+.check { display: flex; align-items: flex-start; gap: 0.5rem; margin: 0.4rem 0; }
+.check input { width: auto; margin-top: 0.2rem; }
+.kinds { margin: 0 0 1rem; padding: 0; border: 0; }
+.kinds legend { font-weight: 550; margin-bottom: 0.3rem; }
+.amount-action { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; }
+.paper-qr { width: 110px; height: 110px; margin-top: 0.5rem; }
+.paper .signature img { display: block; max-width: 160px; max-height: 50px; margin-left: auto; }
+.paper-title small { display: block; font-size: 0.7rem; font-weight: 400; text-transform: none; letter-spacing: 0; }
+.line-editor td select + select { margin-top: 0.3rem; }
+.block { display: block; }
+.dashboard > .span-4 { grid-column: 1 / -1; }
+
+/* Unsupported transactions and how sure the app is of a rate */
+.unsupported { border-color: var(--bad); color: var(--bad); font-weight: 550; }
+.rate-status td { padding-top: 0; font-size: 0.8125rem; color: var(--muted); }
+.rate-status.unverified td { color: var(--warn); }
+.rate-status label { display: flex; flex-direction: column; gap: 0.25rem; }
+/* The table can be wider than the screen. These stay where they can be read. */
+.rate-status td > * { position: sticky; left: 0.75rem; max-width: min(40rem, calc(100vw - 6rem)); }

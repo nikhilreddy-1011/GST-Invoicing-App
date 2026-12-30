@@ -3,12 +3,16 @@ import path from 'node:path';
 import { SqliteDatabase } from './db/sqlite.js';
 import { invalid } from './errors.js';
 import { migrate, readSql, VERSION_TABLE } from './migrate.js';
+import { carryNumbers } from './numberingGuard.js';
+import { todayInIndia } from '../shared/dates.js';
 
 const SCHEMA = readSql('./schema.sql');
 const VERSION_3 = readSql('./migrations/book-3.sql');
 const VERSION_4 = readSql('./migrations/book-4.sql');
 const VERSION_5 = readSql('./migrations/book-5.sql');
-export const BOOK_VERSION = 5;
+const VERSION_6 = readSql('./migrations/book-6.sql');
+const VERSION_7 = readSql('./migrations/book-7.sql');
+export const BOOK_VERSION = 7;
 export const BOOK_FILE = 'gst-invoicing.db';
 const SAFETY_COPIES_KEPT = 5;
 
@@ -34,6 +38,14 @@ export const BOOK_STEPS = {
     await db.exec(VERSION_5);
     return 5;
   },
+  5: async (db) => {
+    await db.exec(VERSION_6);
+    return 6;
+  },
+  6: async (db) => {
+    await db.exec(VERSION_7);
+    return 7;
+  },
 };
 
 /** A SQLite book at the newest version. `:memory:` gives an empty one to work with. */
@@ -48,9 +60,15 @@ export async function openBook(file) {
   return db;
 }
 
-/** The text of every table, view, index and trigger, to compare two databases. */
-const structureOf = async (db) =>
-  JSON.stringify(await db.all("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> ? ORDER BY type, name", [VERSION_TABLE]));
+/**
+ * The text of every table, view, index and trigger, to compare two databases. SQLite keeps this
+ * text as it was written, and a Windows checkout writes the .sql files with CRLF where Linux writes
+ * LF. That one difference is set aside; every other character still has to match.
+ */
+const structureOf = async (db) => {
+  const rows = await db.all("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> ? ORDER BY type, name", [VERSION_TABLE]);
+  return JSON.stringify(rows.map((row) => ({ ...row, sql: row.sql?.replaceAll('\r\n', '\n') ?? null })));
+};
 
 const emptyBook = await openBook(':memory:');
 const EXPECTED_STRUCTURE = await structureOf(emptyBook);
@@ -93,23 +111,37 @@ export class Store {
     return target;
   }
 
-  /** Check an uploaded backup, then swap it in. A copy of the current data is kept first. */
-  async restore(uploadedFile) {
+  /**
+   * Check an uploaded backup, then swap it in. A copy of the current data is kept first, and the
+   * numbers already used are carried into the backup. `issued` are the owner's last numbers, needed
+   * when the current data cannot vouch for the backup. Returns the numbers the backup does not have.
+   */
+  async restore(uploadedFile, { issued, today = todayInIndia() } = {}) {
     await checkBackup(uploadedFile);
 
     const safetyDir = path.join(this.dataDir, 'before-restore');
     mkdirSync(safetyDir, { recursive: true });
     const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
     const safetyCopy = path.join(safetyDir, `${stamp}.db`);
+    const incoming = `${this.file}.incoming`;
+    let lost = [];
 
     // No request can read or write between the safety copy and the new file being open.
     await this.db.exclusive(async (driver) => {
-      await driver.raw.backup(safetyCopy);
+      const current = { all: async (sql, args) => driver.query('all', sql, args) };
+      try {
+        // Everything is prepared beside the live file. If this fails, nothing has changed.
+        copyFileSync(uploadedFile, incoming);
+        ({ lost } = await carryNumbers(current, incoming, { issued, today }));
+        await driver.raw.backup(safetyCopy);
+      } catch (error) {
+        for (const suffix of ['', '-wal', '-shm']) rmSync(incoming + suffix, { force: true });
+        throw error;
+      }
       driver.close();
       try {
         for (const suffix of ['-wal', '-shm']) rmSync(this.file + suffix, { force: true });
-        copyFileSync(uploadedFile, `${this.file}.incoming`);
-        renameSync(`${this.file}.incoming`, this.file);
+        renameSync(incoming, this.file);
         driver.open();
       } catch (error) {
         copyFileSync(safetyCopy, this.file);
@@ -118,6 +150,7 @@ export class Store {
       }
     });
     removeOldCopies(safetyDir);
+    return { lost };
   }
 
   /** Recent changes wait in the -wal file until SQLite merges them, so it counts too. */
