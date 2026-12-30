@@ -47,6 +47,8 @@ Browser (React)  →  server/app.js  →  server/services/*  →  the account's 
 4. `POST /api/sign-up/phone` lets the provider check the SMS code. The app stores neither the code nor a hash of it.
 5. Only now is the account created, in one transaction that also uses up the request. The checks for a free email and number run again, and `UNIQUE` in the database is the final guard.
 
+On someone's own computer without an SMS service (`requirePhone` in `config.js` is false) step 3 makes the account itself, and the number stays unproved. `config.js` never allows this on a server.
+
 A number is proved when `phone_verified_at` is set and, `phone_verified_by` is `fast2sms`. An unproved number is released to whoever proves it. `POST /api/phone` (password needed) and `/api/phone/verify` add or change a number; the old one stays until the new one is proved.
 
 Fast2SMS checks the latest code sent to a number, so `phone_codes` holds at most one waiting request per number.
@@ -56,6 +58,8 @@ Fast2SMS checks the latest code sent to a number, so `phone_codes` holds at most
 1. `POST /api/login` checks the password. It sends a code and returns a `challenge`, but no session cookie.
 2. `POST /api/login/verify` compares the code. Only then does `startSession` run.
 3. An older account without a confirmed email gets a `ticket` first and names an address at `POST /api/login/email`.
+
+`npm run sample` (`scripts/sample.js`) starts the same app on a folder of its own with made-up records. It clears every setting that could reach real records or people.
 
 There are no fixed codes. The tests read the real codes from a fake mail transport and a fake Fast2SMS (`tests/helpers.js`).
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useAnimate } from 'motion/react';
 import { CircleCheck, Copy, KeyRound, LockKeyhole, MailCheck, Timer } from 'lucide-react';
 import { api } from '../api.js';
@@ -43,7 +43,7 @@ export function AccessPage({ session, onDone, notice }) {
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={step} {...SWAP}>
               {step === 'sign-in' && <SignIn {...{ login, setLogin, onDone }} notice={message} onForgot={() => setMode('recover')} />}
-              {step === 'sign-up' && <SignUp {...{ login, setLogin }} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
+              {step === 'sign-up' && <SignUp {...{ session, login, setLogin }} onCreated={(code) => setRecovery({ code, signedIn: true })} />}
               {step === 'recover' && (
                 <Recover {...{ login, setLogin }} onRecovered={(code) => setRecovery({ code, signedIn: false })} onBack={() => setMode('sign-in')} />
               )}
@@ -64,7 +64,7 @@ export function AccessPage({ session, onDone, notice }) {
           </AnimatePresence>
           <p className="access-foot">
             <LockKeyhole aria-hidden="true" />
-            Secure GST-Compliant Billing
+            Your records are private to your account
           </p>
         </motion.div>
       </motion.section>
@@ -233,10 +233,15 @@ function SignInEmail({ request, onSent, onBack }) {
   );
 }
 
-function SignUp({ login, setLogin, onCreated }) {
+/**
+ * `session.phoneStep` is false only on someone's own computer without an SMS service. The account is
+ * then made after the email code.
+ */
+function SignUp({ session, login, setLogin, onCreated }) {
   useTitle('Sign up');
+  const phoneStep = session.phoneStep !== false;
   const isEmail = login.includes('@');
-  const [form, setForm] = useState({ fullName: '', email: isEmail ? login : '', phone: isEmail ? '' : login, password: '', confirmPassword: '' });
+  const [form, setForm] = useState({ fullName: '', email: isEmail ? login : '', phone: isEmail ? '' : login, password: '', confirmPassword: '', loadSample: true });
   const [request, setRequest] = useState(null);
   // After the email code: the SMS code that was sent to the new number.
   const [sms, setSms] = useState(null);
@@ -251,6 +256,17 @@ function SignUp({ login, setLogin, onCreated }) {
     setRequest(null);
     setSms(null);
   };
+
+  if (phoneStep && session.sendsSms === false) {
+    return (
+      <>
+        <Heading title="Create your account">New accounts cannot be made here yet.</Heading>
+        <p className="notice" role="status">
+          This server cannot send SMS codes, and every new account needs one. Ask the person who runs it. You can still sign in if you have an account.
+        </p>
+      </>
+    );
+  }
 
   if (sms) {
     return (
@@ -274,14 +290,18 @@ function SignUp({ login, setLogin, onCreated }) {
   if (request) {
     return (
       <>
-        <Steps current={2} />
-        <Heading title="Verify Your Email">After this we verify your phone number.</Heading>
+        <Steps current={2} phoneStep={phoneStep} />
+        <Heading title="Verify Your Email">{phoneStep ? 'After this we verify your phone number.' : 'Your account is created after this.'}</Heading>
         <CodeForm
           key="email"
           request={request}
           email={form.email}
-          submitLabel="Verify Email"
-          onConfirm={async (code) => setSms(await api.post('/sign-up/confirm', { challenge: request.challenge, code }))}
+          submitLabel={phoneStep ? 'Verify Email' : 'Verify & Create Account'}
+          onConfirm={async (code) => {
+            const answer = await api.post('/sign-up/confirm', { challenge: request.challenge, code });
+            if (answer.recoveryCode) onCreated(answer.recoveryCode);
+            else setSms(answer);
+          }}
         />
         <button type="button" className="link access-back" onClick={startOver}>
           Back
@@ -292,8 +312,35 @@ function SignUp({ login, setLogin, onCreated }) {
 
   return (
     <AccessForm action={signUp}>
-      <Steps current={1} />
+      <Steps current={1} phoneStep={phoneStep} />
       <Heading title="Create your account">Each account has its own private book.</Heading>
+      <fieldset className="choices">
+        <legend>How would you like to start?</legend>
+        <label className="choice">
+          <input
+            type="radio"
+            name="start"
+            checked={form.loadSample}
+            onChange={() => change({ loadSample: true })}
+          />
+          <span>
+            <strong>Sample Business</strong>
+            <small>Start with sample customers, invoices and business records.</small>
+          </span>
+        </label>
+        <label className="choice">
+          <input
+            type="radio"
+            name="start"
+            checked={!form.loadSample}
+            onChange={() => change({ loadSample: false })}
+          />
+          <span>
+            <strong>Empty Book</strong>
+            <small>Start fresh with your own business details.</small>
+          </span>
+        </label>
+      </fieldset>
       <TextField label="Full Name" value={form.fullName} onChange={(fullName) => change({ fullName })} error={fields.fullName} autoComplete="name" autoFocus />
       <TextField
         label="Email"
@@ -315,7 +362,7 @@ function SignUp({ login, setLogin, onCreated }) {
           setLogin(phone);
         }}
         error={fields.phone}
-        hint="An Indian mobile number. We send it a code by SMS."
+        hint={phoneStep ? 'An Indian mobile number. We send it a code by SMS.' : 'An Indian mobile number.'}
         autoComplete="tel"
       />
       <NewPasswordField label="Password" value={form.password} onChange={(password) => change({ password })} error={fields.password} person={form} />
@@ -335,10 +382,10 @@ function SignUp({ login, setLogin, onCreated }) {
 }
 
 /** Where someone is in signing up. */
-function Steps({ current }) {
+function Steps({ current, phoneStep = true }) {
   return (
-    <ol className="steps" aria-label="Sign-up progress">
-      {['Details', 'Email', 'Phone'].map((label, index) => (
+    <ol className="progress" aria-label="Sign-up progress">
+      {['Details', 'Email', ...(phoneStep ? ['Phone'] : [])].map((label, index) => (
         <li key={label} className={index + 1 <= current ? 'done' : undefined} aria-current={index + 1 === current ? 'step' : undefined}>
           {label}
         </li>
@@ -654,7 +701,7 @@ export function SubmitButton({ lock, busy, busyLabel, children }) {
   const locked = lock?.secondsLeft > 0;
   let label = children;
   if (locked) label = `Try again in ${clockTime(lock.secondsLeft)}`;
-  else if (busy) label = `${busyLabel}…`;
+  else if (busy) label = `${busyLabel}â€¦`;
   return (
     <button type="submit" className="button primary wide" disabled={busy || locked}>
       {busy && <span className="spinner" aria-hidden="true" />}
@@ -662,3 +709,4 @@ export function SubmitButton({ lock, busy, busyLabel, children }) {
     </button>
   );
 }
+

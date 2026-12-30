@@ -1,4 +1,4 @@
-import { z } from 'zod';
+﻿import { z } from 'zod';
 import { financialYearRange, isRealDate, PERIOD } from '../shared/dates.js';
 import { gstinProblem, isStateCode, UNITS } from '../shared/gst.js';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from '../shared/password.js';
@@ -114,6 +114,7 @@ export const signUpSchema = z
     phone: smsPhone,
     password: newPassword,
     confirmPassword: z.string({ error: 'Enter the password again.' }).min(1, 'Enter the password again.').max(200),
+    loadSample: z.boolean().default(false),
   })
   .superRefine(checkPassword)
   // `when` makes this run even while other fields are still wrong, so every problem is shown at once.
@@ -411,3 +412,5 @@ export function parse(schema, input) {
   const summary = messages.length === 1 ? messages[0] : `${messages.length} fields need attention.`;
   throw new AppError(400, summary, fields);
 }
+
+

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { query } from '../api.js';
 import { useFilters, useLoad, useTitle } from '../hooks.js';
-import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, PAYMENT_MODES } from '../components/display.jsx';
+import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, PAYMENT_MODES, TableScroll } from '../components/display.jsx';
 import { formatDate } from '../../../shared/dates.js';
 
 export function PaymentsPage() {
@@ -23,7 +23,7 @@ export function PaymentsPage() {
             </Empty>
           ) : (
             <>
-              <div className="table-scroll">
+              <TableScroll label="Payments">
                 <table className="ledger">
                   <thead>
                     <tr>
@@ -69,7 +69,7 @@ export function PaymentsPage() {
                     </tr>
                   </tfoot>
                 </table>
-              </div>
+              </TableScroll>
               <Pager page={data.page} pages={data.pages} onChange={(page) => setFilter('page', page)} />
             </>
           )

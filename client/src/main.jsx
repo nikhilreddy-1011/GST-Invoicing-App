@@ -5,6 +5,7 @@ import { MotionConfig } from 'motion/react';
 import '@fontsource-variable/inter/wght.css';
 import { App } from './App.jsx';
 import { Backdrop } from './components/Backdrop.jsx';
+import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { ToastProvider } from './components/Toast.jsx';
 import { SPRING } from './motion.js';
 import './styles/app.css';
@@ -19,7 +20,9 @@ createRoot(document.getElementById('root')).render(
       <MotionConfig reducedMotion="user" transition={SPRING}>
         <Backdrop />
         <ToastProvider>
-          <App />
+          <ErrorBoundary>
+            <App />
+          </ErrorBoundary>
         </ToastProvider>
       </MotionConfig>
     </BrowserRouter>

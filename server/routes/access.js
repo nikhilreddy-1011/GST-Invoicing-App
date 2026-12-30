@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto';
+﻿import { createHmac, randomBytes } from 'node:crypto';
 import { AttemptLimiter } from '../accounts.js';
 import { endOtherSessions, endSession, listSessions, sessionUserId, startSession } from '../auth.js';
 import { EmailCodes } from '../emailCodes.js';
@@ -9,6 +9,7 @@ import { SMS_MINUTES } from '../sms.js';
 import { hashPassword } from '../passwords.js';
 import * as v from '../validation.js';
 import { normalizePhone } from '../../shared/phone.js';
+import { loadSampleData } from '../services/sample.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 // Failed sign ins and sign-up requests from one connection in an hour. Behind a proxy many people
@@ -21,7 +22,7 @@ const MAX_PER_PASSWORD = 10;
 const maskEmail = (email) => email.replace(/^(.)[^@]*/, '$1***');
 
 /** Routes that work before signing in: sign in, sign up and a forgotten password. */
-export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit }) {
+export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit, requirePhone }) {
   const codes = new EmailCodes(accounts.db, mailer, { now });
   const resets = new PasswordResets(accounts.db, { now });
   const perAddress = new AttemptLimiter(accounts.db, { max: 5, lockMs: HOUR_MS, now });
@@ -106,6 +107,15 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     return { step: 'code', email: maskEmail(email), ...challenge };
   };
 
+  const canSendSms = () => {
+    try {
+      sms.assertReady();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   app.get('/api/session', async (req, res) => {
     const user = await accounts.user(await sessionUserId(accounts.db, req));
     res.json({
@@ -119,14 +129,18 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       hasAccounts: await accounts.any(),
       allowSignUp: allowSignUp && mailer.usable,
       sendsEmail: mailer.sends,
+      // Whether signing up includes an SMS code, and whether this server can send one.
+      phoneStep: requirePhone,
+      sendsSms: canSendSms(),
     });
   });
 
   app.post('/api/sign-up', async (req, res) => {
     if (!allowSignUp) throw new AppError(403, 'New accounts are switched off on this server.');
-    const { fullName, email, phone, password } = v.parse(v.signUpSchema, req.body);
+    const { fullName, email, phone, password, loadSample } = v.parse(v.signUpSchema, req.body);
     // No email code is sent if the SMS step could never follow.
-    sms.assertReady(req);
+    if (requirePhone) sms.assertReady(req);
+    else await accounts.assertPhoneUnused(phone);
     await countAttempt(req, 'sign-up');
     // With every database taken nothing is sent. None is held until the email address is proved.
     await accounts.pool?.assertAvailable();
@@ -145,16 +159,34 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       }
       return res.status(202).json(codes.challenge(id));
     }
-    const payload = { fullName, phone, passwordHash };
+    const payload = { fullName, phone, passwordHash, loadSample };
     return res.status(202).json(await codes.start({ purpose: 'sign-up', email, payload }));
   });
+  const openAccount = async (req, res, { userId, recoveryCode }) => {
+    await startSession(accounts.db, userId, req, res);
+    logger.info('Account created', { userId });
+    res.status(201).json({ recoveryCode });
+  };
+  const createAccount = async (values) => {
+    const created = await accounts.create(values);
+
+    if (values.loadSample) {
+      const book = await accounts.book(created.userId);
+      const today = new Date(now()).toISOString().slice(0, 10);
+      await loadSampleData(book.db, today);
+    }
+
+    return created;
+  };
+
   // Step two of signing up: the email code. It only leads on to the SMS; there is no account yet.
+  // Without the phone step (your own computer, no SMS service) the account is made here.
   app.post('/api/sign-up/confirm', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
-    sms.assertReady(req);
+    if (requirePhone) sms.assertReady(req);
     const pending = await codes.find(input.challenge, 'sign-up');
     // Checked before the email code is used up, so that it can be tried again later.
-    if (pending) await phoneCodes.assertFree(pending.payload.phone, `sign-up:${pending.email}`);
+    if (pending && requirePhone) await phoneCodes.assertFree(pending.payload.phone, `sign-up:${pending.email}`);
     // The email code is right from here on, so a database is now held. With none free, the code
     // is not used up and can be tried again later.
     const until = now() + SMS_MINUTES * 60 * 1000;
@@ -166,6 +198,7 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
     try {
       if (payload.taken) throw invalidField('email', 'This email already has an account. Sign in instead.');
       await accounts.checkIsFree({ email, phone: payload.phone });
+      if (!requirePhone) return await openAccount(req, res, await createAccount({ ...payload, email }));
       id = await phoneCodes.create({ purpose: 'sign-up', phone: payload.phone, owner: `sign-up:${email}`, payload: { ...payload, email } });
     } catch (error) {
       await accounts.pool?.release(email);
@@ -182,13 +215,13 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       await accounts.db.run('UPDATE phone_codes SET sent_at = 0 WHERE id = ?', [id]);
       notice = error.message;
     }
-    res.status(202).json({ step: 'sms', ...(await phoneCodes.challenge(id)), ...(notice && { notice }) });
+    return res.status(202).json({ step: 'sms', ...(await phoneCodes.challenge(id)), ...(notice && { notice }) });
   });
   // Step three: the SMS code. Both are proved now, so the account is made.
   app.post('/api/sign-up/phone', async (req, res) => {
     const input = v.parse(v.codeSchema, req.body);
     sms.assertReady(req);
-    const { userId, recoveryCode } = await phoneCodes.verify({
+    const created = await phoneCodes.verify({
       id: input.challenge,
       purpose: 'sign-up',
       code: input.code,
@@ -196,12 +229,10 @@ export function addPublicRoutes(app, { accounts, mailer, logger, allowSignUp, cl
       ended: async (row) => accounts.pool?.release(JSON.parse(row.payload_json).email),
       complete: async (row, claim) => {
         const payload = JSON.parse(row.payload_json);
-        return await accounts.create({ ...payload, phoneVerifiedBy: sms.name, claim });
+        return await createAccount({ ...payload, phoneVerifiedBy: sms.name, claim });
       },
     });
-    await startSession(accounts.db, userId, req, res);
-    logger.info('Account created', { userId });
-    res.status(201).json({ recoveryCode });
+    await openAccount(req, res, created);
   });
   app.post('/api/sms/resend', async (req, res) => {
     const { challenge } = v.parse(v.resendSchema, req.body);
@@ -427,3 +458,4 @@ export function addAccountRoutes(app, { accounts, mailer, logger, sms, now }, { 
     res.status(204).end();
   });
 }
+

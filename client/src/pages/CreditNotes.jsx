@@ -6,7 +6,7 @@ import { api, query } from '../api.js';
 import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
-import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, StateTag } from '../components/display.jsx';
+import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, StateTag, TableScroll } from '../components/display.jsx';
 import { ReasonForm } from '../components/forms.jsx';
 import { NotePaper } from '../components/Paper.jsx';
 import { RefundDialog, RefundList } from '../components/Refunds.jsx';
@@ -54,7 +54,7 @@ function NotesList({ type }) {
             </Empty>
           ) : (
             <>
-              <div className="table-scroll">
+              <TableScroll label={plural}>
                 <table className="ledger">
                   <thead>
                     <tr>
@@ -97,7 +97,7 @@ function NotesList({ type }) {
                     </tr>
                   </tfoot>
                 </table>
-              </div>
+              </TableScroll>
               <Pager page={data.page} pages={data.pages} onChange={(page) => setFilter('page', page)} />
             </>
           )
@@ -155,7 +155,7 @@ function NoteDetails({ type, note, reload }) {
       </PageHeader>
       <div className="document-layout">
         <NotePaper note={note} kind={type.kind} />
-        <aside className="document-side card">
+        <aside className="document-side card" aria-label="Status">
           <p>
             <StateTag state={note.status} />
           </p>

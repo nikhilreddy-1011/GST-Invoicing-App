@@ -3,6 +3,7 @@ client/dist
 data
 data-dev
 data-demo
+data-sample
 release
 .git
 .env

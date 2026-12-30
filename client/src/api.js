@@ -10,6 +10,8 @@ export class ApiError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
     // Set when a restore needs the last issued numbers.
     this.numbering = numbering;
+    // True when the host answered because the app itself is not running yet.
+    this.starting = false;
   }
 }
 
@@ -21,6 +23,12 @@ export const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array
 
 const BUSY_RETRIES = 3;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A free host stops the server when nobody uses it. The first visitor then waits about a minute. */
+const STARTING_FOR_MS = 120_000;
+const STARTING_AGAIN_MS = 3000;
+/** What the host answers while the server starts. The app itself always answers in JSON. */
+const HOST_ERRORS = [502, 503, 504];
 
 /**
  * A create request with a key is sent again by itself when the server says it was too busy to
@@ -61,7 +69,29 @@ async function send(method, path, { json, file, key, headers } = {}) {
   if (response.ok) return body;
   // Before signing in, 401 means a wrong password. Afterwards it means that the session has ended.
   if (response.status === 401 && !['/login', '/recover'].includes(path)) window.dispatchEvent(new Event(SIGNED_OUT));
+  if (!body && HOST_ERRORS.includes(response.status)) {
+    const starting = new ApiError(response.status, 'The server is starting. This can take a minute. Then try again.');
+    starting.starting = true;
+    throw starting;
+  }
   throw new ApiError(response.status, body?.message ?? 'The server sent an answer the app could not read.', body?.fields, body?.retryAfterSeconds, body?.numbering);
+}
+
+/**
+ * Read something, and wait for a server that is still starting. Only for reading: a save is never
+ * sent again by itself, because its first try may have arrived. `onStarting` is told once.
+ */
+export async function getWhenReady(path, onStarting) {
+  const giveUpAt = Date.now() + STARTING_FOR_MS;
+  for (;;) {
+    try {
+      return await request('GET', path);
+    } catch (error) {
+      if (!error.starting || Date.now() > giveUpAt) throw error;
+      onStarting();
+      await pause(STARTING_AGAIN_MS);
+    }
+  }
 }
 
 export const api = {

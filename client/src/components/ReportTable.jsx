@@ -1,3 +1,4 @@
+import { TableScroll } from './display.jsx';
 import { formatDate } from '../../../shared/dates.js';
 import { stateLabel } from '../../../shared/gst.js';
 import { formatAmount, formatQuantity, formatRate } from '../../../shared/money.js';
@@ -26,7 +27,7 @@ export function ReportTable({ table, totalled = ['value', 'taxable', 'igst', 'cg
   const show = (column, value) => (value === null || value === undefined ? '' : FORMATS[column.type](value));
 
   return (
-    <div className="table-scroll report-table">
+    <TableScroll label={table.title} className="report-table">
       <table className="ledger">
         <thead>
           <tr>
@@ -61,6 +62,6 @@ export function ReportTable({ table, totalled = ['value', 'taxable', 'igst', 'cg
           </tfoot>
         )}
       </table>
-    </div>
+    </TableScroll>
   );
 }

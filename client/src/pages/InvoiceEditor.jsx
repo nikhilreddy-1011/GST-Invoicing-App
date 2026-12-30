@@ -7,7 +7,7 @@ import { keyedSender } from '../requestKeys.js';
 import { useAction, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
-import { Empty, Loaded, PageHeader } from '../components/display.jsx';
+import { Empty, Loaded, PageHeader, TableScroll } from '../components/display.jsx';
 import { Field, FormError, ScaledInput, SelectField, StateField, TextField } from '../components/forms.jsx';
 import { CustomerForm } from './Customers.jsx';
 import { addDays, formatDate } from '../../../shared/dates.js';
@@ -344,7 +344,7 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
               <option key={item.id} value={item.name} />
             ))}
           </datalist>
-          <div className="table-scroll">
+          <TableScroll label="Items" className="line-scroll">
             <table className="ledger line-editor">
               <thead>
                 <tr>
@@ -379,7 +379,7 @@ function Editor({ kind, business, today, note, latestDate, customers, reloadCust
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
           <button type="button" className="button" onClick={() => setLines([...lines, newLine()])}>
             <Plus aria-hidden="true" />
             Add another item
@@ -528,8 +528,8 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
 
   return (
     <>
-      <tr className={errors.length ? 'row-with-error' : undefined}>
-        <td>
+      <tr className={errors.length ? 'line row-with-error' : 'line'}>
+        <td data-label="Item">
           <input
             list="item-names"
             placeholder="Type to find an item"
@@ -538,7 +538,7 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             {...control('description', 'Description')}
           />
         </td>
-        <td>
+        <td data-label="HSN/SAC">
           <input
             className="w-code"
             inputMode="numeric"
@@ -547,7 +547,7 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             {...control('hsnSac', 'HSN or SAC')}
           />
         </td>
-        <td>
+        <td data-label="Quantity">
           <ScaledInput
             className="w-number"
             places={3}
@@ -556,7 +556,7 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             {...control('qtyMilli', 'Quantity')}
           />
         </td>
-        <td>
+        <td data-label="Unit">
           <select value={line.unit} onChange={(event) => onChange({ unit: event.target.value })} {...control('unit', 'Unit')}>
             {UNITS.map((unit) => (
               <option key={unit.code} value={unit.code} title={unit.name}>
@@ -565,7 +565,7 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             ))}
           </select>
         </td>
-        <td>
+        <td data-label="Price ₹">
           <ScaledInput
             className="w-amount"
             places={2}
@@ -574,7 +574,7 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             {...control('pricePaise', 'Price')}
           />
         </td>
-        <td>
+        <td data-label="Discount">
           <div className="joined">
             {/* Percent is stored with two decimals and rupees as paise, so both use two places. */}
             <ScaledInput
@@ -590,7 +590,7 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             </select>
           </div>
         </td>
-        <td>
+        <td data-label="GST">
           <select value={line.rateBp} onChange={(event) => onChange({ rateBp: Number(event.target.value) })} {...control('rateBp', 'GST rate')}>
             {!rates.includes(line.rateBp) && <option value={line.rateBp}>{formatRate(line.rateBp)} (not valid)</option>}
             {rates.map((rate) => (
@@ -610,9 +610,13 @@ function LineRow({ line, index, items, date, amounts, blocked, errorFor, onChang
             </select>
           )}
         </td>
-        <td className="num money">{blocked ? '—' : formatAmount(amounts.taxable)}</td>
-        <td className="num money">{blocked ? '—' : formatAmount(amounts.cgst + amounts.sgst + amounts.igst)}</td>
-        <td>
+        <td className="num money" data-label="Taxable ₹">
+          {blocked ? '—' : formatAmount(amounts.taxable)}
+        </td>
+        <td className="num money" data-label="Tax ₹">
+          {blocked ? '—' : formatAmount(amounts.cgst + amounts.sgst + amounts.igst)}
+        </td>
+        <td className="line-remove">
           {onRemove && (
             <button type="button" className="icon-button remove" aria-label={`Remove ${position}`} title="Remove" onClick={onRemove}>
               <Trash2 />

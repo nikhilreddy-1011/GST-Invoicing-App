@@ -3,7 +3,7 @@ import { ArrowRight, Check, Download, Pencil, Plus, Printer, Undo2, X } from 'lu
 import { api, query } from '../api.js';
 import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
-import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, QUOTATION_STATES, StateTag, stateLabelFor } from '../components/display.jsx';
+import { Empty, FilterBar, Loaded, Money, PageHeader, Pager, QUOTATION_STATES, StateTag, stateLabelFor, TableScroll } from '../components/display.jsx';
 import { FormError } from '../components/forms.jsx';
 import { QuotationPaper } from '../components/Paper.jsx';
 import { formatDate } from '../../../shared/dates.js';
@@ -42,7 +42,7 @@ export function QuotationsPage() {
             </Empty>
           ) : (
             <>
-              <div className="table-scroll">
+              <TableScroll label="Quotations">
                 <table className="ledger">
                   <thead>
                     <tr>
@@ -75,7 +75,7 @@ export function QuotationsPage() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
               <Pager page={data.page} pages={data.pages} onChange={(page) => setFilter('page', page)} />
             </>
           )
@@ -128,7 +128,7 @@ function QuotationDetails({ quotation, reload }) {
       </PageHeader>
       <div className="document-layout">
         <QuotationPaper quotation={quotation} />
-        <aside className="document-side card">
+        <aside className="document-side card" aria-label="Status">
           <p>
             <StateTag state={quotation.state} />
           </p>

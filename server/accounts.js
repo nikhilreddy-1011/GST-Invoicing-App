@@ -344,6 +344,13 @@ export class Accounts {
     }
   }
 
+  /** Without SMS nobody can prove a number, so the first account that typed it in keeps it. */
+  async assertPhoneUnused(phone) {
+    if (await this.db.get('SELECT 1 FROM users WHERE phone = ?', [phone])) {
+      throw invalidField('phone', 'Another account here already uses this phone number.');
+    }
+  }
+
   async setName(userId, fullName) {
     await this.db.run('UPDATE users SET full_name = ? WHERE id = ?', [fullName, userId]);
   }

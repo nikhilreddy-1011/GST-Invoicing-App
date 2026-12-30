@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, ApiError } from './api.js';
+import { ApiError, getWhenReady } from './api.js';
 
 /** Load data for a screen. While a new path loads, the previous data stays visible. A null path loads nothing. */
 export function useLoad(path) {
-  const [state, setState] = useState({ data: null, error: null, loading: true });
+  const [state, setState] = useState({ data: null, error: null, loading: true, starting: false });
   const latest = useRef(0);
 
   const reload = useCallback(async () => {
@@ -13,10 +13,12 @@ export function useLoad(path) {
     const request = latest.current;
     setState((previous) => ({ ...previous, loading: true }));
     try {
-      const data = await api.get(path);
-      if (request === latest.current) setState({ data, error: null, loading: false });
+      const data = await getWhenReady(path, () => {
+        if (request === latest.current) setState((previous) => ({ ...previous, starting: true }));
+      });
+      if (request === latest.current) setState({ data, error: null, loading: false, starting: false });
     } catch (error) {
-      if (request === latest.current) setState({ data: null, error, loading: false });
+      if (request === latest.current) setState({ data: null, error, loading: false, starting: false });
     }
   }, [path]);
 
@@ -142,6 +144,7 @@ export function useFilters(names) {
   return { filters, setFilter, clear, active };
 }
 
+/** Names the page, for the browser tab and for screen readers. */
 export function useTitle(title) {
   useEffect(() => {
     document.title = `${title} | GST Invoicing`;

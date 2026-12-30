@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChartNoAxesCombined,
+  CircleQuestionMark,
   FileMinus,
   FilePen,
   FilePlus,
@@ -19,9 +20,10 @@ import {
   X,
 } from 'lucide-react';
 import { api, SIGNED_OUT } from './api.js';
-import { useLoad } from './hooks.js';
+import { useLoad, useTitle } from './hooks.js';
 import { SCREEN } from './motion.js';
 import { Brand } from './components/Brand.jsx';
+import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { Empty, Loaded, Skeleton } from './components/display.jsx';
 import { QuickSearch } from './components/QuickSearch.jsx';
 import { AccessPage } from './pages/Access.jsx';
@@ -45,6 +47,7 @@ const PaymentsPage = page(() => import('./pages/Payments.jsx'), 'PaymentsPage');
 const CustomersPage = page(() => import('./pages/Customers.jsx'), 'CustomersPage');
 const ItemsPage = page(() => import('./pages/Items.jsx'), 'ItemsPage');
 const SummaryPage = page(() => import('./pages/Summary.jsx'), 'SummaryPage');
+const HelpPage = page(() => import('./pages/Help.jsx'), 'HelpPage');
 const SettingsPage = page(() => import('./pages/Settings.jsx'), 'SettingsPage');
 
 const MENU = [
@@ -59,6 +62,7 @@ const MENU = [
   { to: '/summary', label: 'GST summary', Icon: Landmark },
   { to: '/reports', label: 'Reports', Icon: ChartNoAxesCombined },
   { to: '/settings', label: 'Settings', Icon: Settings },
+  { to: '/help', label: 'Help', Icon: CircleQuestionMark },
 ];
 
 export function App() {
@@ -118,7 +122,15 @@ function Shell({ name, onSignOut }) {
   const location = useLocation();
   const navigate = useNavigate();
 
-  useEffect(() => setMenuOpen(false), [location.pathname]);
+  const main = useRef(null);
+  const lastPath = useRef(location.pathname);
+
+  useEffect(() => {
+    setMenuOpen(false);
+    // A new screen: keyboard and screen reader users continue at its start, not in the menu.
+    if (lastPath.current !== location.pathname) main.current?.focus({ preventScroll: true });
+    lastPath.current = location.pathname;
+  }, [location.pathname]);
 
   useEffect(() => {
     const openSearch = (event) => {
@@ -189,34 +201,37 @@ function Shell({ name, onSignOut }) {
         </div>
       </aside>
 
-      <main id="main">
+      <main id="main" ref={main} tabIndex={-1}>
         <AnimatePresence mode="wait" initial={false} onExitComplete={() => window.scrollTo(0, 0)}>
           <motion.div key={location.pathname} {...SCREEN}>
             {/* The location is passed on, so a screen keeps its own address while it leaves. */}
-            <Suspense fallback={<Skeleton />}>
-              <Routes location={location}>
-                <Route index element={<DashboardPage />} />
-                <Route path="invoices" element={<InvoicesPage />} />
-                <Route path="invoices/new" element={<InvoiceEditorPage />} />
-                <Route path="invoices/:id" element={<InvoicePage />} />
-                <Route path="invoices/:id/edit" element={<InvoiceEditorPage />} />
-                <Route path="quotations" element={<QuotationsPage />} />
-                <Route path="quotations/new" element={<QuotationEditorPage />} />
-                <Route path="quotations/:id" element={<QuotationPage />} />
-                <Route path="quotations/:id/edit" element={<QuotationEditorPage />} />
-                <Route path="credit-notes" element={<CreditNotesPage />} />
-                <Route path="credit-notes/:id" element={<CreditNotePage />} />
-                <Route path="debit-notes" element={<DebitNotesPage />} />
-                <Route path="debit-notes/:id" element={<DebitNotePage />} />
-                <Route path="payments" element={<PaymentsPage />} />
-                <Route path="customers" element={<CustomersPage />} />
-                <Route path="items" element={<ItemsPage />} />
-                <Route path="summary" element={<SummaryPage />} />
-                <Route path="reports" element={<ReportsPage />} />
-                <Route path="settings" element={<SettingsPage />} />
-                <Route path="*" element={<MissingPage />} />
-              </Routes>
-            </Suspense>
+            <ErrorBoundary>
+              <Suspense fallback={<Skeleton />}>
+                <Routes location={location}>
+                  <Route index element={<DashboardPage />} />
+                  <Route path="invoices" element={<InvoicesPage />} />
+                  <Route path="invoices/new" element={<InvoiceEditorPage />} />
+                  <Route path="invoices/:id" element={<InvoicePage />} />
+                  <Route path="invoices/:id/edit" element={<InvoiceEditorPage />} />
+                  <Route path="quotations" element={<QuotationsPage />} />
+                  <Route path="quotations/new" element={<QuotationEditorPage />} />
+                  <Route path="quotations/:id" element={<QuotationPage />} />
+                  <Route path="quotations/:id/edit" element={<QuotationEditorPage />} />
+                  <Route path="credit-notes" element={<CreditNotesPage />} />
+                  <Route path="credit-notes/:id" element={<CreditNotePage />} />
+                  <Route path="debit-notes" element={<DebitNotesPage />} />
+                  <Route path="debit-notes/:id" element={<DebitNotePage />} />
+                  <Route path="payments" element={<PaymentsPage />} />
+                  <Route path="customers" element={<CustomersPage />} />
+                  <Route path="items" element={<ItemsPage />} />
+                  <Route path="summary" element={<SummaryPage />} />
+                  <Route path="reports" element={<ReportsPage />} />
+                  <Route path="settings" element={<SettingsPage />} />
+                  <Route path="help" element={<HelpPage />} />
+                  <Route path="*" element={<MissingPage />} />
+                </Routes>
+              </Suspense>
+            </ErrorBoundary>
           </motion.div>
         </AnimatePresence>
       </main>
@@ -226,6 +241,7 @@ function Shell({ name, onSignOut }) {
 }
 
 function MissingPage() {
+  useTitle('Page not found');
   return (
     <Empty title="This page does not exist">
       <p>

@@ -1,4 +1,5 @@
-// Made-up records for automated tests and database checks only. The application itself never loads them.
+// Made-up records for `npm run sample`, automated tests and database checks. The application itself
+// never loads them.
 import { openBook } from '../../server/store.js';
 import { addDays, addMonths } from '../../shared/dates.js';
 import { gstinCheckCharacter } from '../../shared/gst.js';
@@ -307,7 +308,7 @@ const THIS_MONTH = [
   [15, 6, [[7, 1]]],
 ];
 
-/** Fill an empty test database with a made-up business, three earlier months and the current one. */
+/** Fill an empty database with a made-up business: three earlier months and the current one. */
 export async function loadSampleData(db, today) {
   // Turso ends a transaction after a few seconds, too soon for about a thousand statements.
   // So the sample is built on this computer and sent in one go.

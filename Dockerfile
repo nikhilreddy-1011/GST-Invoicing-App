@@ -9,7 +9,7 @@ RUN npm run build
 
 # Step 2: the image that runs, without the build tools.
 FROM node:22-bookworm-slim
-ENV NODE_ENV=production
+ENV NODE_ENV=production LISTEN_HOST=0.0.0.0
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
@@ -17,7 +17,7 @@ COPY server ./server
 COPY scripts ./scripts
 COPY shared ./shared
 COPY --from=build /app/client/dist ./client/dist
-RUN mkdir data && chown node:node data
+RUN mkdir data data-sample && chown node:node data data-sample
 USER node
 VOLUME /app/data
 EXPOSE 3000

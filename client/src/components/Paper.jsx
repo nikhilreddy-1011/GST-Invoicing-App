@@ -1,4 +1,5 @@
 import { useLoad } from '../hooks.js';
+import { TableScroll } from './display.jsx';
 import { formatDate } from '../../../shared/dates.js';
 import { COPY_LABELS, documentTitle, taxByRate, upiLink } from '../../../shared/documents.js';
 import { stateLabel, stateTaxName } from '../../../shared/gst.js';
@@ -158,7 +159,7 @@ function Paper({ base, title, copy, document, total: [totalLabel, total], facts,
         </dl>
       </div>
 
-      <div className="table-scroll">
+      <TableScroll label="Items">
         <table>
           <thead>
             <tr>
@@ -200,7 +201,7 @@ function Paper({ base, title, copy, document, total: [totalLabel, total], facts,
             ))}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       {document.lines.some((line) => line.rateBasis === 'confirmed') && (
         <p className="muted">* Rate entered and confirmed by the user. It has not been verified against official GST notifications.</p>
       )}
@@ -265,7 +266,7 @@ function Remarks({ document }) {
 function RateTable({ document }) {
   const stateTax = stateTaxName(document.placeOfSupply);
   return (
-    <div className="table-scroll">
+    <TableScroll label="Tax by rate">
       <table>
         <thead>
           <tr>
@@ -286,7 +287,7 @@ function RateTable({ document }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 

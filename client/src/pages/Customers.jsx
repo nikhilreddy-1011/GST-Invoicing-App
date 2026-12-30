@@ -6,7 +6,7 @@ import { api, query } from '../api.js';
 import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
-import { Empty, FilterBar, Loaded, Money, PageHeader } from '../components/display.jsx';
+import { Empty, FilterBar, Loaded, Money, PageHeader, TableScroll } from '../components/display.jsx';
 import { DeleteDialog } from '../components/DeleteDialog.jsx';
 import { FormActions, FormError, SelectField, StateField, TextField } from '../components/forms.jsx';
 import { gstinProblem, isStateCode, stateName, STATES } from '../../../shared/gst.js';
@@ -68,7 +68,7 @@ export function CustomersPage() {
               <p>Add a customer once and choose them on every invoice.</p>
             </Empty>
           ) : (
-            <div className="table-scroll">
+            <TableScroll label="Customers">
               <table className="ledger">
                 <thead>
                   <tr>
@@ -115,7 +115,7 @@ export function CustomersPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
           )
         }
       </Loaded>

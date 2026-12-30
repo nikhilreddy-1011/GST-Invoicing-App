@@ -1,89 +1,71 @@
 # Changelog
 
-## Unreleased (GST limits and rate checks, not yet deployed)
+## 1.4.0
 
-- **Unsupported, and blocked:** real estate and construction, tobacco and pan masala, export and SEZ supplies, and reverse charge.
-- A rate is checked against a small dated catalogue. Any other rate needs a written reason, is kept in a record that cannot be changed, and is marked "confirmed by hand, not officially verified" on the invoice.
-- Each customer needs a location (India, SEZ or outside India), and each invoice an answer about reverse charge.
-- Unsupported invoices issued earlier cannot be edited. They can be cancelled or credited. A debit note needs a confirmation, and is refused where tax follows the retail price.
-- Each account's database is upgraded to version 7. **Read [docs/RECOVERY.md](docs/RECOVERY.md#before-an-upgrade-and-how-to-go-back) before deploying.**
+**Before updating a server**, read [docs/RECOVERY.md](docs/RECOVERY.md#before-an-upgrade-and-how-to-go-back). Business databases go to version 7 and the login database to version 7. An older app refuses to open an upgraded database.
 
-## Unreleased (complete invoicing, not yet deployed)
+### Install and first use
+
+- `npm run sample` opens the app with a sample business and a month of invoices, in a folder of its own. It does not run on a server.
+- On your own computer you can sign up without an SMS service. The phone number is saved as unverified. A server still asks for a code by SMS.
+- With Docker, sign-in codes appear in `docker compose logs app` until email is set up. The image itself still runs in production mode.
+- Without Docker the app now listens only on its own computer. `LISTEN_HOST` changes that.
+
+### Screens
+
+- **Help** page: first steps, the end of the month, correcting an invoice, and a place for the video guide.
+- The empty dashboard shows four steps and ticks off what is done.
+- In the invoice editor every item is laid out so that nothing is cut off, also on laptops and phones.
+- The invoice on screen shows all its columns on laptops too.
+- A server that is still starting is waited for, with a message. Saves are never sent again by themselves.
+- A screen that cannot be loaded after an update offers a reload, instead of a blank page.
+- Wide tables can be scrolled with the keyboard, and keyboard focus follows to each new screen.
+- Sign up says at once when the server cannot send SMS codes.
+
+### Invoicing
 
 - Invoices can be edited until a payment or note is recorded on them, with a reason and a history.
 - Debit notes, price-reduction credit notes, and refunds with a history. Payment receipts.
-- GST rates are checked against the date and HSN code. Nil-rated, exempt and non-GST sales are shown apart.
 - A discount on the whole document. Declaration and signature picture on documents. Each document keeps the logo it was made with.
 - Customers and items can be deleted when nothing uses them. Item descriptions. Filters by state, registration and financial year.
 - GST summary for a month, quarter or financial year. Paid and unpaid figures for any dates on the dashboard. CSV dates are written as YYYY-MM-DD.
-- Sample data, fixed codes and test modes are removed. `DEMO_MODE`, `LOCAL_TEST_MODE` and `SMS_PROVIDER=mock` stop the app at start. A phone number verified in a test mode must be verified again.
-- Each account's database is upgraded to version 6. An older app refuses to open it.
 
-## Unreleased (Phase 1: permanent storage and safe numbering, not yet deployed)
+### GST rules
 
-- The app does not start on a server that would keep records in temporary storage. `DEMO_MODE` is refused on a server.
-- No screen shows test or demo wording or a fixed code.
-- A restore carries the numbers already used into the backup, so none is given out twice. When the app cannot tell which were used, nothing is restored until the last numbers are entered (`--last` for `scripts/recovery.js`).
+- **Unsupported, and blocked:** real estate and construction, tobacco and pan masala, export and SEZ supplies, and reverse charge.
+- GST rates are checked against the date, the HSN code and a small dated catalogue. Any other rate needs a written reason, is kept in a record that cannot be changed, and is marked "confirmed by hand, not officially verified" on the invoice.
+- Nil-rated, exempt and non-GST sales are shown apart.
+- Each customer needs a location (India, SEZ or outside India), and each invoice an answer about reverse charge.
+- Unsupported invoices issued earlier cannot be edited. They can be cancelled or credited. A debit note needs a confirmation, and is refused where tax follows the retail price.
 
-## Unreleased (security fixes, not yet deployed)
+### Accounts and security
 
-- `DEMO_MODE=true` for a public demonstration: mock SMS with `123456` on a hosted server, real email codes, data in a folder of its own, and a notice on screen. It can be switched on over a Turso setup, which is then not opened.
-- A business database is held only after the email code is right, and released when the SMS cannot be sent or checked.
-- Test codes need `LOCAL_TEST_MODE=true` as well as `NODE_ENV=development`, and are refused on any sign of hosting.
+- Sign up asks for full name, email, phone number and password. Sign in takes the email address or a proved phone number. The code always goes to the email address.
+- On a server, phone numbers are proved by an SMS code through Fast2SMS before an account is created. Numbers saved earlier show as Unverified.
+- Fixed codes and test modes are removed. `DEMO_MODE`, `LOCAL_TEST_MODE` and `SMS_PROVIDER=mock` stop the app at start.
 - An older account needs its recovery code to get an email address it did not have. `npm run set-email` is for those without one.
-- A password may not be the account's email address or phone number. Wrong current passwords are limited. One password cannot be tried on many accounts.
-- SMS limits per account and per day (`SMS_DAILY_LIMIT`). Sign up no longer says whether an email address has an account.
+- A password may not be the account's email address or phone number. Wrong passwords are limited for each account, connection and password.
+- SMS limits per account and per day (`SMS_DAILY_LIMIT`). Sign up does not say whether an email address has an account.
 - `PROXY_SECRET` lets a front end that proves itself pass on visitors' addresses.
-- `render.yaml` uses the free plan, with no disk.
 
-## Unreleased (sign up and sign in with email or phone, not yet deployed)
+### Storage, numbering and backup
 
-- Sign up asks for full name, email, phone number, password and the password again. Usernames are gone.
-- Sign in takes the email address or the phone number. The code always goes to the email address.
-- Phone numbers are proved by an SMS code through Fast2SMS before an account is created. `SMS_PROVIDER` chooses `fast2sms` or, on your own computer only, `mock`.
-- Numbers saved earlier show as Unverified and do not work for sign in until proved. Changing a number needs the password and an SMS code, under Account.
-- Older accounts are now asked only for a name before their book opens.
-- Login database version 7. An older app refuses to open it.
-- A connection with over 100 failed sign-ins in an hour is slowed only for logins that already failed. Signing in ends the browser's earlier session.
-
-## Unreleased (Turso migration, Phase 7, not yet deployed)
-
-### Turso mode (`DB_DRIVER=turso`, off by default)
-
-- One central database for logins, one safety journal database, and a pool of business databases that are made by hand and registered with `scripts/add-database-slots.js`. Every business database records its owner, and deleting an account empties its database before it is given out again.
-- Settings `TURSO_JOURNAL_URL`, `TURSO_JOURNAL_TOKEN` and `RECOVERY_KEY` are now required in this mode.
-- Saves wait in a bounded queue. When too many arrive for one business at once, people are told the app is busy and can save again.
-
-### Safety journal and numbering
-
-- Permanent account numbers, a signed journal with checkpoints, and records of deleted accounts.
-- Invoice, credit note and quotation numbers are reserved in the journal. After numbers may have been lost, a new series starts (`R-01/`, `C-01/`, `Q-01/`), and the monthly summary counts "Numbers not used".
-- New invoices, credit notes, quotations and payments carry a request key, so a form sent again records nothing new.
-
-### Backup and recovery
-
-- `npm run recovery`: encrypted backup sets (central database, journal and every business), `list`, `check`, `verify`, `status`, and restores for one business and for the central database and journal.
-- `restore-lost` brings back a business whose database is empty, damaged or gone (Turso).
-- Restoring a `.db` file in Settings also works with Turso, using one empty database.
-- A Windows script to schedule a daily backup, a backup drill and a secret audit. Setup is in `docs/RECOVERY.md`.
-
-### Database changes
-
-- The central database goes to version 5 and business databases to version 5. Local files are copied to `before-migration/` first. Turso databases are not.
-- An older version of the app cannot open an upgraded database.
-- The database is used through one asynchronous interface. The app still uses local SQLite files by default.
-- The schema version is kept in a `_schema_version` table.
+- The app does not start on a server that would keep records in temporary storage.
+- A restore never gives a number out twice. When the app cannot tell which numbers were used, nothing is restored until the last ones are entered (`--last` for `scripts/recovery.js`).
+- New documents and payments carry a request key, so a form sent again records nothing new.
+- Optional Turso mode (`DB_DRIVER=turso`) for a host without a disk: one database for logins, one safety journal, and one database for each business.
+- Permanent account numbers and a signed journal of numbers. After numbers may have been lost, a new series starts (`R-01/`, `C-01/`, `Q-01/`).
+- `npm run recovery`: encrypted backup sets, checks and restores, also of a business whose database is lost. A Windows script to schedule a daily backup.
 
 ### Fixed
 
-- Requests arriving at the same moment could save two payments of the full balance, both pay and cancel an invoice, cancel a credit note twice, change a quotation that had just become an invoice, create two customers with one GSTIN, use one emailed code or recovery code twice, or send two codes for one resend.
+- Requests arriving at the same moment could save two payments of the full balance, both pay and cancel an invoice, cancel a credit note twice, change a quotation that had just become an invoice, create two customers with one GSTIN, or use one code twice.
 
-### Not verified or not operational
+### Not verified
 
-- `restore-copy` (loading a Turso point-in-time copy) has never been tested.
-- Scheduled backups are not operational: the Windows task has not been installed or tested.
-- With 20 or 50 people saving for one business at once, many are told the app is busy.
-- Turso mode has not been deployed to a host.
+- `restore-copy` (loading a Turso point-in-time copy) and going back to an older version on Turso Cloud have not been tested there.
+- The scheduled Windows backup has not been installed or tested.
+- With 20 or 50 people saving for one business at once on Turso, many are told the app is busy.
 
 ## 1.3.0
 

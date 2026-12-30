@@ -1,7 +1,7 @@
 import { useSearchParams } from 'react-router-dom';
 import { CircleCheck, Download } from 'lucide-react';
 import { useLoad, useTitle } from '../hooks.js';
-import { Empty, Loaded, PageHeader, recentYears } from '../components/display.jsx';
+import { Empty, Loaded, PageHeader, recentYears, TableScroll } from '../components/display.jsx';
 import { ReportTable } from '../components/ReportTable.jsx';
 import { MonthLock } from '../components/MonthLock.jsx';
 import { financialYear, todayInIndia } from '../../../shared/dates.js';
@@ -97,7 +97,7 @@ function MonthlySummary({ data }) {
 
   return (
     <>
-      <div className="table-scroll">
+      <TableScroll label="Totals">
         <table className="ledger">
           <thead>
             <tr>
@@ -119,7 +119,7 @@ function MonthlySummary({ data }) {
             <TotalsRow label="Net sales" row={net} />
           </tfoot>
         </table>
-      </div>
+      </TableScroll>
       <p className={data.reconciled ? 'check-ok' : 'form-error'} role={data.reconciled ? undefined : 'alert'}>
         {data.reconciled && <CircleCheck aria-hidden="true" />}
         {data.reconciled

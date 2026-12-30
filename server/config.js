@@ -89,6 +89,9 @@ export function loadConfig(env = process.env) {
   if (proxySecret && proxySecret.length < 32) throw new Error('PROXY_SECRET must be at least 32 random characters.');
   return {
     port,
+    // Only this computer can open the app, unless it is a server. A container has to listen on every
+    // address, so the Dockerfile sets LISTEN_HOST; compose.yaml then opens it to this computer only.
+    host: env.LISTEN_HOST || (server ? undefined : '127.0.0.1'),
     dataDir,
     // null keeps the books in local files.
     turso: cloud
@@ -110,6 +113,9 @@ export function loadConfig(env = process.env) {
     // The address in password links. It is never taken from a request, which anyone can forge.
     appUrl: address,
     proxySecret,
+    // On your own computer nobody can sign up as someone else, so without an SMS service the phone
+    // number is saved as unverified. A server always proves it first.
+    requirePhone: server || Boolean(smsProvider),
     // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
     sms: {
       provider: smsProvider,

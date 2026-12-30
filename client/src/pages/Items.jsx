@@ -5,7 +5,7 @@ import { api, query } from '../api.js';
 import { useAction, useFilters, useLoad, useTitle } from '../hooks.js';
 import { useToast } from '../components/Toast.jsx';
 import { Dialog } from '../components/Dialog.jsx';
-import { Empty, FilterBar, Loaded, Money, PageHeader } from '../components/display.jsx';
+import { Empty, FilterBar, Loaded, Money, PageHeader, TableScroll } from '../components/display.jsx';
 import { DeleteDialog } from '../components/DeleteDialog.jsx';
 import { AmountField, FormActions, FormError, SelectField, TextField } from '../components/forms.jsx';
 import { ratesFor, SUPPLY_CLASSES, UNITS } from '../../../shared/gst.js';
@@ -49,7 +49,7 @@ export function ItemsPage() {
               <p>Add the goods and services you sell, with their HSN or SAC code and GST rate.</p>
             </Empty>
           ) : (
-            <div className="table-scroll">
+            <TableScroll label="Items">
               <table className="ledger">
                 <thead>
                   <tr>
@@ -99,7 +99,7 @@ export function ItemsPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
           )
         }
       </Loaded>

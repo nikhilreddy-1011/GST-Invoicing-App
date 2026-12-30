@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, FileSearch, X } from 'lucide-react';
 import { formatRupees } from '../../../shared/money.js';
 import { financialYear, todayInIndia } from '../../../shared/dates.js';
@@ -41,6 +43,24 @@ export function PageHeader({ title, children }) {
   );
 }
 
+/** Holds a wide table. When it has to scroll sideways, the arrow keys can scroll it too. */
+export function TableScroll({ label, className = '', children }) {
+  const box = useRef(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const measure = () => setScrolls(box.current.scrollWidth > box.current.clientWidth + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(box.current);
+    observer.observe(box.current.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={box} className={`table-scroll ${className}`} {...(scrolls && { tabIndex: 0, role: 'region', 'aria-label': label })}>
+      {children}
+    </div>
+  );
+}
+
 /** Grey shapes in place of the content. They stay invisible for a moment, so quick loads do not flicker. */
 export function Skeleton() {
   return (
@@ -52,8 +72,28 @@ export function Skeleton() {
   );
 }
 
+/** A server that was asleep. Loading goes on by itself as soon as it answers. */
+function Starting() {
+  return (
+    <div className="empty starting" role="status">
+      <span className="spinner" aria-hidden="true" />
+      <h2>Starting the server</h2>
+      <p>It rests when nobody uses it. This takes about a minute, and the page opens by itself.</p>
+    </div>
+  );
+}
+
 /** Shows the right thing while data loads or when loading fails. */
 export function Loaded({ state, children }) {
+  if (state.error?.status === 404) {
+    return (
+      <Empty title={state.error.message}>
+        <p>
+          The link may be old. <Link to="/">Go to the dashboard</Link>
+        </p>
+      </Empty>
+    );
+  }
   if (state.error) {
     return (
       <div className="notice" role="alert">
@@ -64,7 +104,7 @@ export function Loaded({ state, children }) {
       </div>
     );
   }
-  if (!state.data) return <Skeleton />;
+  if (!state.data) return state.starting ? <Starting /> : <Skeleton />;
   return children(state.data);
 }
 

@@ -59,6 +59,8 @@ export function createApp({
   sms = noSms,
   smsDailyLimit = 100,
   proxySecret = null,
+  // False only on your own computer without an SMS service, see config.js.
+  requirePhone = true,
 }) {
   const app = express();
   const invoiceEmails = new AttemptLimiter(accounts.db, { max: 50, lockMs: DAY_MS, now });
@@ -93,7 +95,7 @@ export function createApp({
     await accounts.db.get('SELECT 1');
     res.json({ status: 'ok', version: VERSION });
   });
-  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit };
+  const context = { accounts, mailer, logger, allowSignUp, clock, now, appUrl, sms, smsDailyLimit, requirePhone };
   const access = addPublicRoutes(app, context);
 
   // Everything below needs a signed-in user.

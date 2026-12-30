@@ -85,34 +85,38 @@ export function PhoneFields({ user, onVerified }) {
         )}
       </p>
       <p>You can sign in with your email address. A verified number can be used instead; the code still goes to your email.</p>
-      <form
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          start.run();
-        }}
-      >
-        <div className="form-grid two">
-          <TextField
-            label={user.phoneVerified ? 'New phone number' : 'Phone number'}
-            type="tel"
-            placeholder="98765 43210"
-            value={form.phone}
-            onChange={(phone) => change({ phone })}
-            error={fields.phone}
-            autoComplete="tel"
-          />
-          <PasswordField
-            label="Current password"
-            value={form.currentPassword}
-            onChange={(currentPassword) => change({ currentPassword })}
-            error={fields.currentPassword}
-            autoComplete="current-password"
-          />
-        </div>
-        {Object.keys(fields).length === 0 && <FormError error={start.error} />}
-        <FormActions busy={start.busy} busyLabel="Sending" submitLabel="Send SMS code" />
-      </form>
+      {user.sendsSms === false ? (
+        <p className="muted">This server cannot send SMS codes, so a number cannot be added or verified here yet.</p>
+      ) : (
+        <form
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            start.run();
+          }}
+        >
+          <div className="form-grid two">
+            <TextField
+              label={user.phoneVerified ? 'New phone number' : 'Phone number'}
+              type="tel"
+              placeholder="98765 43210"
+              value={form.phone}
+              onChange={(phone) => change({ phone })}
+              error={fields.phone}
+              autoComplete="tel"
+            />
+            <PasswordField
+              label="Current password"
+              value={form.currentPassword}
+              onChange={(currentPassword) => change({ currentPassword })}
+              error={fields.currentPassword}
+              autoComplete="current-password"
+            />
+          </div>
+          {Object.keys(fields).length === 0 && <FormError error={start.error} />}
+          <FormActions busy={start.busy} busyLabel="Sending" submitLabel="Send SMS code" />
+        </form>
+      )}
       <AnimatePresence>
         {request && (
           <Dialog title="Verify your phone number" onClose={() => setRequest(null)}>
@@ -150,7 +154,7 @@ export function EmailForm() {
     <section className="card">
       <h2>Email</h2>
       <p>
-        Your confirmed address is <strong>{session.data?.email}</strong>. Codes for a new password go there.
+        Your confirmed address is <strong>{session.data?.email}</strong>. Sign-in codes and password links go there.
       </p>
       <form
         noValidate

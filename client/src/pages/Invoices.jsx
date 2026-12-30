@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { query } from '../api.js';
 import { useFilters, useLoad, useTitle } from '../hooks.js';
-import { Empty, FilterBar, INVOICE_STATES, Loaded, Money, PageHeader, Pager, StateTag, stateLabelFor } from '../components/display.jsx';
+import { Empty, FilterBar, INVOICE_STATES, Loaded, Money, PageHeader, Pager, StateTag, stateLabelFor, TableScroll } from '../components/display.jsx';
 import { formatDate } from '../../../shared/dates.js';
 
 export function InvoicesPage() {
@@ -59,7 +59,7 @@ function NoInvoices({ filtered, clear }) {
 function InvoiceTable({ data, onPage }) {
   return (
     <>
-      <div className="table-scroll">
+      <TableScroll label="Invoices">
         <table className="ledger">
           <thead>
             <tr>
@@ -107,7 +107,7 @@ function InvoiceTable({ data, onPage }) {
             </tr>
           </tfoot>
         </table>
-      </div>
+      </TableScroll>
       <Pager page={data.page} pages={data.pages} onChange={onPage} />
     </>
   );

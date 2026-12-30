@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { AlertTriangle, CalendarRange, CircleCheck, IndianRupee, Plus, TrendingUp, Wallet } from 'lucide-react';
+import { AlertTriangle, CalendarRange, Check, CircleCheck, IndianRupee, Plus, TrendingUp, Wallet } from 'lucide-react';
 import { useFilters, useLoad, useTitle } from '../hooks.js';
 import { query } from '../api.js';
 import { GROUP, GROUP_ITEM } from '../motion.js';
 import { CountUp } from '../components/CountUp.jsx';
-import { Empty, Loaded, Money, PageHeader, StateTag } from '../components/display.jsx';
+import { Loaded, Money, PageHeader, StateTag } from '../components/display.jsx';
 import { SalesChart } from '../components/SalesChart.jsx';
 import { formatDate, formatMonth } from '../../../shared/dates.js';
 import { formatRupees } from '../../../shared/money.js';
@@ -29,24 +29,44 @@ export function DashboardPage() {
   );
 }
 
+/** What to do before the first invoice. Steps that are done get a tick. */
 function FirstSteps() {
+  const business = useLoad('/business');
+  const customers = useLoad('/customers');
+  const items = useLoad('/items');
+  const steps = [
+    { to: '/settings', label: 'Add your business details', note: 'Your GSTIN decides which tax applies.', done: Boolean(business.data?.business) },
+    { to: '/customers', label: 'Add a customer', note: 'With or without a GSTIN.', done: customers.data?.length > 0 },
+    { to: '/items', label: 'Add the items you sell', note: 'With their HSN or SAC code and GST rate.', done: items.data?.length > 0 },
+    { to: '/invoices/new', label: 'Create your first invoice', note: 'The tax is worked out for you.', done: false },
+  ];
+  const next = steps.findIndex((step) => !step.done);
   return (
-    <Empty title="Your book is empty">
-      <ol className="steps">
-        <li>
-          <Link to="/settings">Add your business details</Link>, including your GSTIN
-        </li>
-        <li>
-          <Link to="/customers">Add a customer</Link>
-        </li>
-        <li>
-          <Link to="/items">Add the items you sell</Link>
-        </li>
-        <li>
-          <Link to="/invoices/new">Create your first invoice</Link>
-        </li>
+    <section className="card first-steps">
+      <h2>Four steps to your first invoice</h2>
+      <ol>
+        {steps.map(({ to, label, note, done }, index) => (
+          <li key={to} className={done ? 'done' : undefined}>
+            <span className="step-mark" aria-hidden="true">
+              {done ? <Check /> : index + 1}
+            </span>
+            <span>
+              <Link to={to}>{label}</Link>
+              {done && <span className="visually-hidden"> (done)</span>}
+              <small>{note}</small>
+            </span>
+            {index === next && (
+              <Link className="button primary" to={to} aria-label={`Start: ${label}`}>
+                Start
+              </Link>
+            )}
+          </li>
+        ))}
       </ol>
-    </Empty>
+      <p className="muted">
+        New to the app? <Link to="/help">Read the short guide</Link>.
+      </p>
+    </section>
   );
 }
 

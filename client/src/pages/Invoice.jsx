@@ -90,7 +90,7 @@ function InvoiceDetails({ invoice, reload }) {
 
       <div className="document-layout">
         <InvoicePaper invoice={invoice} />
-        <aside className="document-side card">
+        <aside className="document-side card" aria-label="Status and payments">
           <p>
             <StateTag state={invoice.state} />
           </p>

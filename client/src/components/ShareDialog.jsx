@@ -69,7 +69,7 @@ export function ShareDialog({ invoice, onClose }) {
         </div>
         <p className="muted share-note">
           WhatsApp opens with this message. Attach the PDF there yourself.
-          {session.data && !session.data.sendsEmail && ' To send email from here, the person who runs this server must set up SMTP. The README explains how.'}
+          {session.data && !session.data.sendsEmail && ' To send email from here, the person who runs this server must set up email. The README explains how.'}
         </p>
       </form>
     </Dialog>
