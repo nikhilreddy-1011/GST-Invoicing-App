@@ -17,10 +17,13 @@ import { OWNER, startApp, TODAY } from './helpers.js';
 const SERVERS = [{ NODE_ENV: 'production' }, { TRUST_PROXY: 'true' }, { RENDER: 'true', DATA_DIR: '/var/data/x' }, { VERCEL: '1' }, { KUBERNETES_SERVICE_HOST: '1' }];
 
 describe('Settings of a local copy', () => {
-  it('asks for a phone code on every server, and locally as soon as SMS is set up', () => {
+  it('requires a phone code only when SMS is configured', () => {
     assert.equal(loadConfig({}).requirePhone, false);
     assert.equal(loadConfig({ SMS_PROVIDER: 'fast2sms' }).requirePhone, true);
-    for (const env of SERVERS) assert.equal(loadConfig(env).requirePhone, true, JSON.stringify(env));
+    for (const env of SERVERS) {
+      assert.equal(loadConfig(env).requirePhone, false, JSON.stringify(env));
+      assert.equal(loadConfig({ ...env, SMS_PROVIDER: 'fast2sms' }).requirePhone, true, JSON.stringify(env));
+    }
   });
 
   it('listens to this computer only, and to every address on a server or in a container', () => {

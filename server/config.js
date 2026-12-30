@@ -114,8 +114,8 @@ export function loadConfig(env = process.env) {
     appUrl: address,
     proxySecret,
     // On your own computer nobody can sign up as someone else, so without an SMS service the phone
-    // number is saved as unverified. A server always proves it first.
-    requirePhone: server || Boolean(smsProvider),
+    // number is saved as unverified. Verification is required when SMS is configured.
+    requirePhone: Boolean(smsProvider),
     // Missing keys are reported when an SMS is asked for, so that the rest of the app still works.
     sms: {
       provider: smsProvider,
